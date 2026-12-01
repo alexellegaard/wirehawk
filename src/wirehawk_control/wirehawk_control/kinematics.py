@@ -170,7 +170,8 @@ class CDPRKinematics:
         equilibrium that happens to sit near a bad prior but over-stretches a
         third cable) that the prediction alone would wrongly pick.
 
-        Returns (P, converged, n_taut).
+        Returns (P, converged, n_taut, taut_mask) — taut_mask is a bool array
+        naming which cables the winning hypothesis treats as taut.
         """
         lengths = np.asarray(lengths, dtype=float)
         P_prev = np.asarray(P_prev, dtype=float)
@@ -181,34 +182,42 @@ class CDPRKinematics:
         P_pred = P_prev + (P_prev - P_prev2)
 
         # Candidates ordered 4 -> 3 -> 2 -> 1 taut, so a near-tie prefers the
-        # fullest (most-taut) model.
-        cands = [(self.trilateration(lengths, P_pred), n)]
+        # fullest (most-taut) model. Each carries a taut-mask naming WHICH cables
+        # its hypothesis treats as taut (the complement are slack).
+        cands = [(self.trilateration(lengths, P_pred), n, np.ones(n, dtype=bool))]
         for excl in range(n):
             keep = [i for i in range(n) if i != excl]
-            cands.append((self.trilateration(lengths[keep], P_pred, idx=keep), n - 1))
+            mask = np.ones(n, dtype=bool)
+            mask[excl] = False
+            cands.append((self.trilateration(lengths[keep], P_pred, idx=keep), n - 1, mask))
         for i in range(n):
             for j in range(i + 1, n):
                 P = self.two_cable_equilibrium(i, j, lengths)
                 if P is not None:
-                    cands.append((P, 2))
+                    mask = np.zeros(n, dtype=bool)
+                    mask[i] = mask[j] = True
+                    cands.append((P, 2, mask))
         for i in range(n):
             P = self.anchors[i].copy()
             P[2] -= float(lengths[i])
-            cands.append((P, 1))
+            mask = np.zeros(n, dtype=bool)
+            mask[i] = True
+            cands.append((P, 1, mask))
 
         best_P = None
         best_d = np.inf
         best_n = -1
-        for P, n_taut in cands:
+        best_mask = np.zeros(n, dtype=bool)
+        for P, n_taut, mask in cands:
             r = lengths - np.linalg.norm(self.anchors - P, axis=1)
             if np.min(r) < -slack_threshold:
                 continue  # a cable would be in compression -> physically impossible
             d = float(np.linalg.norm(P - P_pred))
             if d < best_d - 1e-3 or (d <= best_d + 1e-3 and n_taut > best_n):
-                best_P, best_d, best_n = P, d, n_taut
+                best_P, best_d, best_n, best_mask = P, d, n_taut, mask
 
         if best_P is None:
             # No physically valid candidate -> lengths are inconsistent garbage.
-            return P_pred.copy(), False, 0
+            return P_pred.copy(), False, 0, np.zeros(n, dtype=bool)
 
-        return best_P, True, best_n
+        return best_P, True, best_n, best_mask

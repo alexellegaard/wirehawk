@@ -22,7 +22,7 @@ from .kinematics import CDPRKinematics
 class CDPRController:
     def __init__(self, anchors, start_pos, ws_min, ws_max, max_speed, max_accel, max_decel,
                  EA, mass, fk_gain, max_cable_speed, max_cable_accel,
-                 slack_threshold=0.10, cable_correction_gain=0.3, cable_correction_clip=2.0):
+                 slack_threshold=0.10, cable_correction_gain=0.5, cable_correction_clip=2.0):
         self.kinematics = CDPRKinematics(np.asarray(anchors, dtype=float))
         self.start_pos = np.asarray(start_pos, dtype=float)
         self.ws_min = np.asarray(ws_min, dtype=float)
@@ -51,6 +51,8 @@ class CDPRController:
         self.L_corr = np.zeros(self.kinematics.num_cables, dtype=float)
         self.n_taut = self.kinematics.num_cables
         self.P_est_prev2 = self.P_est.copy()   # two-tick history for the FK's temporal prior
+        self.taut_mask = np.ones(self.kinematics.num_cables, dtype=bool)
+        self._last_status = None
         self.fk_converged = True
         self.tensions = np.zeros(self.kinematics.num_cables, dtype=float)
         self.command_lengths = self.L_m.copy()          # free-span [m]
@@ -112,13 +114,14 @@ class CDPRController:
                 # controller holds wherever the cables are (no home slew).
                 self.command_lengths = self.L_m.copy()
                 self.resumed = True
+                print("[wirehawk] resumed — command seeded to measured lengths")
 
         # 4. FK from MEASURED lengths (not the commanded ones) — one solver that
         #    predicts the pose with a temporal prior (this tick's seed and the one
         #    two ticks ago) and selects among all taut-count hypotheses.
         P_prev = self.P_est
         P_prev2 = self.P_est_prev2
-        self.P_est, self.fk_converged, self.n_taut = self.kinematics.forward_kinematics(
+        self.P_est, self.fk_converged, self.n_taut, self.taut_mask = self.kinematics.forward_kinematics(
             self.L_m, P_prev, P_prev2, self.slack_threshold)
         self.P_est_prev2 = P_prev
         # Reject an unphysical FK pose (outside the workspace — e.g. below the
@@ -128,6 +131,22 @@ class CDPRController:
         if np.any(self.P_est < self.ws_min) or np.any(self.P_est > self.ws_max):
             self.fk_converged = False
         self.P_est = np.clip(self.P_est, self.ws_min, self.ws_max)
+
+        # Status print (on change only): which taut-count state we're in and,
+        # if the FK detected slack, which cable(s) it flagged — so the operator
+        # can compare against what they see.
+        if not self.fk_converged:
+            status = "FK: unconverged (holding)"
+        else:
+            slack = np.where(~self.taut_mask)[0]
+            if len(slack) == 0:
+                status = f"FK: {self.n_taut}/4 taut (no slack detected)"
+            else:
+                cables = ", ".join(str(i + 1) for i in slack)
+                status = f"FK: {self.n_taut}/4 taut — slack cable(s): {cables}"
+        if status != self._last_status:
+            print(f"[wirehawk] {status}")
+            self._last_status = status
 
         # 4b. Cable tensions at the FK estimate — the slack indicator for
         # workspace-boundary tuning (a far cable's tension -> 0 means the payload
@@ -149,6 +168,8 @@ class CDPRController:
         if self.resumed and not self.target_latched:
             self.target_pos = self.P_est.copy()
             self.target_latched = True
+            print(f"[wirehawk] target latched at P_est = "
+                  f"({self.P_est[0]:.3f}, {self.P_est[1]:.3f}, {self.P_est[2]:.3f}) m")
 
         # 5. Position error (target vs FK estimate).
         e = self.target_pos - self.P_est
@@ -175,12 +196,12 @@ class CDPRController:
         # cables toward their ideal length for the estimated pose. e_rt < 0 on
         # a slack cable (its measured length exceeds the chord) and ~0 on taut
         # cables (the FK fit them exactly), so this winds in only slack cables
-        # and self-limits as they come taut. Anti-windup: hold it when a motor
-        # was rate-limited last step (the drive hasn't caught up yet).
+        # and self-limits as they come taut (e_rt -> 0 as the cable closes, so
+        # the integral naturally stops). No anti-windup: the command's own rate
+        # limit already bounds the physical wind-in speed.
         L_ideal = self.kinematics.compute_commanded_lengths(self.P_est)
         e_rt = L_ideal - self.L_m
-        self.L_corr += np.where(self.command_was_clamped, 0.0,
-                                self.cable_correction_gain * e_rt * dt)
+        self.L_corr += self.cable_correction_gain * e_rt * dt
         self.L_corr = np.clip(self.L_corr, -self.cable_correction_clip,
                               self.cable_correction_clip)
 
@@ -216,5 +237,6 @@ class CDPRController:
             'tensions': self.tensions.copy(),
             'command_lengths': self.command_lengths.copy(),
             'n_taut': self.n_taut,
+            'taut_mask': self.taut_mask.astype(float),
             'cable_correction': self.L_corr.copy(),
         }
