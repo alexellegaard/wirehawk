@@ -53,6 +53,7 @@ class CDPRController:
         self.P_est_prev2 = self.P_est.copy()   # two-tick history for the FK's temporal prior
         self.taut_mask = np.ones(self.kinematics.num_cables, dtype=bool)
         self._last_status = None
+        self._tick = 0
         self.fk_converged = True
         self.tensions = np.zeros(self.kinematics.num_cables, dtype=float)
         self.command_lengths = self.L_m.copy()          # free-span [m]
@@ -114,7 +115,7 @@ class CDPRController:
                 # controller holds wherever the cables are (no home slew).
                 self.command_lengths = self.L_m.copy()
                 self.resumed = True
-                print("[wirehawk] resumed — command seeded to measured lengths")
+                print("[wirehawk] resumed — command seeded to measured lengths", flush=True)
 
         # 4. FK from MEASURED lengths (not the commanded ones) — one solver that
         #    predicts the pose with a temporal prior (this tick's seed and the one
@@ -144,8 +145,9 @@ class CDPRController:
             else:
                 cables = ", ".join(str(i + 1) for i in slack)
                 status = f"FK: {self.n_taut}/4 taut — slack cable(s): {cables}"
-        if status != self._last_status:
-            print(f"[wirehawk] {status}")
+        self._tick += 1
+        if status != self._last_status or self._tick % 100 == 0:
+            print(f"[wirehawk] {status}", flush=True)
             self._last_status = status
 
         # 4b. Cable tensions at the FK estimate — the slack indicator for
@@ -169,7 +171,7 @@ class CDPRController:
             self.target_pos = self.P_est.copy()
             self.target_latched = True
             print(f"[wirehawk] target latched at P_est = "
-                  f"({self.P_est[0]:.3f}, {self.P_est[1]:.3f}, {self.P_est[2]:.3f}) m")
+                  f"({self.P_est[0]:.3f}, {self.P_est[1]:.3f}, {self.P_est[2]:.3f}) m", flush=True)
 
         # 5. Position error (target vs FK estimate).
         e = self.target_pos - self.P_est
