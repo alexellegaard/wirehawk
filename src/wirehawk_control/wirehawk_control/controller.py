@@ -138,6 +138,7 @@ class CDPRController:
         # can compare against what they see.
         if not self.fk_converged:
             status = "FK: unconverged (holding)"
+            full = status
         else:
             slack = np.where(~self.taut_mask)[0]
             if len(slack) == 0:
@@ -145,14 +146,13 @@ class CDPRController:
             else:
                 cables = ", ".join(str(i + 1) for i in slack)
                 status = f"FK: {self.n_taut}/4 taut — slack cable(s): {cables}"
-            # Leave-one-out residual per cable (positive = slack, concentrated).
-            # This is the ground truth for "is cable N actually loose?" even when
-            # the FK reports 4/4 taut — a large +value on one cable is the tell.
+            # Leave-one-out residual (positive = slack) for the heartbeat only:
+            # it changes every tick, so it must NOT drive the on-change print.
             r_loo = self.kinematics.leave_one_out_residuals(self.L_m, self.P_est)
-            status += " | LOO [" + ", ".join(f"{r:+.2f}" for r in r_loo) + "]"
+            full = status + " | LOO [" + ", ".join(f"{r:+.2f}" for r in r_loo) + "]"
         self._tick += 1
-        if status != self._last_status or self._tick % 100 == 0:
-            print(f"[wirehawk] {status}", flush=True)
+        if status != self._last_status or self._tick % 250 == 0:
+            print(f"[wirehawk] {full}", flush=True)
             self._last_status = status
 
         # 4b. Cable tensions at the FK estimate — the slack indicator for
