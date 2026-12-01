@@ -24,7 +24,10 @@ import numpy as np
 
 # ---- CONFIG (edit these) ---------------------------------------------------
 WORLD = "field"                  # output: cdpr_params_<WORLD>.yaml
-PULLEY_Z = 3.0                   # anchor/top-pulley height [m] (measure it; don't assume mast height)
+# Per-mast anchor/top-pulley height [m], SLAVE (daisy-chain) order mast1..mast4.
+# Terrain is NON-PLANAR, so measure each mast's pulley height with a laser/water
+# level and fill all four — do NOT assume a single uniform value.
+PULLEY_Z = [3.0, 3.0, 3.0, 3.0]
 ANCHORS_XY = [                   # from mast_position.py, SLAVE (daisy-chain) order a0..a3:
                                  # mast1 -> mast2 -> mast3 -> mast4 (clockwise). +x = right (field view).
     (6.8610,  -11.2230),         # a0 = mast 1
@@ -95,7 +98,13 @@ def main():
                 f"ANCHORS_XY has {anchors_xy.size} values; expected 8 (x,y) or 12 (x,y,z)")
     if anchors_xy.shape != (4, 2):
         raise ValueError(f"ANCHORS_XY must be 4x2, got shape {anchors_xy.shape}")
-    anchors = np.column_stack([anchors_xy, np.full(4, PULLEY_Z)])
+    pulley_z = np.asarray(PULLEY_Z, dtype=float)
+    if pulley_z.ndim == 0:
+        pulley_z = np.full(4, float(pulley_z))       # legacy scalar -> broadcast
+    if pulley_z.shape != (4,):
+        raise ValueError(
+            f"PULLEY_Z must be a scalar or 4 values (one per mast), got shape {pulley_z.shape}")
+    anchors = np.column_stack([anchors_xy, pulley_z])
 
     new_start = None
     src = "existing start_position (no TCP distances supplied)"
