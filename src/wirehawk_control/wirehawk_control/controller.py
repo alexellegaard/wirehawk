@@ -10,7 +10,7 @@ conversion lives entirely in the bridge.
 
 Fidelity: this controller reads only what a real sensor gives (cable lengths).
 It never reads ground-truth Cartesian pose; position is reconstructed by FK.
-Cable axial stretch is modelled in the FK (EA), matching the catenary plugin.
+FK is geometric (rigid cables); EA is used only for the elastic tension indicator.
 """
 from __future__ import annotations
 
@@ -21,7 +21,8 @@ from .kinematics import CDPRKinematics
 
 class CDPRController:
     def __init__(self, anchors, start_pos, ws_min, ws_max, max_speed, max_accel, max_decel,
-                 EA, mass, fk_gain, max_cable_speed, max_cable_accel):
+                 EA, mass, fk_gain, max_cable_speed, max_cable_accel,
+                 slack_threshold=0.10, cable_correction_gain=0.3, cable_correction_clip=2.0):
         self.kinematics = CDPRKinematics(np.asarray(anchors, dtype=float))
         self.start_pos = np.asarray(start_pos, dtype=float)
         self.ws_min = np.asarray(ws_min, dtype=float)
@@ -36,6 +37,9 @@ class CDPRController:
         self.fk_gain = float(fk_gain)
         self.max_cable_speed = float(max_cable_speed)   # m/s (free span)
         self.max_cable_accel = float(max_cable_accel)   # m/s^2
+        self.slack_threshold = float(slack_threshold)           # m: residual above this = slack
+        self.cable_correction_gain = float(cable_correction_gain)  # 1/s: tension-maintenance gain
+        self.cable_correction_clip = float(cable_correction_clip)  # m: anti-windup bound
 
         self.target_pos = np.clip(self.start_pos, self.ws_min, self.ws_max)
         self.target_vel = np.zeros(3, dtype=float)
@@ -44,6 +48,8 @@ class CDPRController:
         # Nominal measured length until the first feedback readback arrives.
         self.L_m = self.kinematics.compute_commanded_lengths(self.target_pos)
         self.L_integral = np.zeros(self.kinematics.num_cables, dtype=float)
+        self.L_corr = np.zeros(self.kinematics.num_cables, dtype=float)
+        self.n_taut = self.kinematics.num_cables
         self.fk_converged = True
         self.tensions = np.zeros(self.kinematics.num_cables, dtype=float)
         self.command_lengths = self.L_m.copy()          # free-span [m]
@@ -106,14 +112,11 @@ class CDPRController:
                 self.command_lengths = self.L_m.copy()
                 self.resumed = True
 
-        # 4. FK from MEASURED lengths (not the commanded ones). Startup uses the
-        #    robust subset trilateration (no initial guess, slack-tolerant); once
-        #    latched, the static-equilibrium (elastic) FK refines the pose.
-        if self.resumed and not self.target_latched:
-            self.P_est, self.fk_converged = self.kinematics.taut_subset_fk(self.L_m)
-        else:
-            self.P_est, self.fk_converged = self.kinematics.static_equilibrium_fk(
-                self.L_m, self.EA, self.mass, self.P_est)
+        # 4. FK from MEASURED lengths (not the commanded ones) — a single cascade
+        #    that picks the solver by how many cables are taut (leave-one-out
+        #    residual), so there is no startup/runtime solver switch.
+        self.P_est, self.fk_converged, self.n_taut = self.kinematics.forward_kinematics(
+            self.L_m, self.P_est, self.slack_threshold)
         # Reject an unphysical FK pose (outside the workspace — e.g. below the
         # floor from miscalibrated lengths) instead of clipping it into the
         # workspace and latching to the clipped phantom pose. Holding is the
@@ -152,8 +155,7 @@ class CDPRController:
         # Anti-windup: if a motor's command was rate-limited last step, its
         # position error is a transient the drive is still catching up on — hold
         # the integral. The ±0.5 m bound is a safety clamp. Convergence gate:
-        # under fast motion the elastic FK finds no static equilibrium and falls
-        # back to the geometric estimate, so the position error is a
+        # under fast motion the FK may not converge, so the position error is a
         # fallback-jump artifact — freeze the integral then.
         freeze = not self.fk_converged
         self.L_integral -= np.where(self.command_was_clamped | freeze, 0.0,
@@ -165,9 +167,23 @@ class CDPRController:
         self.L_integral = u @ coeffs
         self.L_integral = np.clip(self.L_integral, -0.5, 0.5)
 
-        # 7. Commanded lengths = geometric IK + accumulated correction.
+        # 6b. Cable-correction controller (tension maintenance): pull slack
+        # cables toward their ideal length for the estimated pose. e_rt < 0 on
+        # a slack cable (its measured length exceeds the chord) and ~0 on taut
+        # cables (the FK fit them exactly), so this winds in only slack cables
+        # and self-limits as they come taut. Anti-windup: hold it when a motor
+        # was rate-limited last step (the drive hasn't caught up yet).
+        L_ideal = self.kinematics.compute_commanded_lengths(self.P_est)
+        e_rt = L_ideal - self.L_m
+        self.L_corr += np.where(self.command_was_clamped, 0.0,
+                                self.cable_correction_gain * e_rt * dt)
+        self.L_corr = np.clip(self.L_corr, -self.cable_correction_clip,
+                              self.cable_correction_clip)
+
+        # 7. Commanded lengths = geometric IK + integral position feedback +
+        #    cable correction (tension maintenance).
         L_ff = self.kinematics.compute_commanded_lengths(self.target_pos)
-        L_d = np.clip(L_ff + self.L_integral, 0.05, 60.0)
+        L_d = np.clip(L_ff + self.L_integral + self.L_corr, 0.05, 60.0)
 
         # 8. Commanded free spans, with a per-cable speed clamp so the commanded
         #    drum rate never exceeds the task cable-speed limit. The real bridge
@@ -195,4 +211,6 @@ class CDPRController:
             'measured_lengths': self.L_m.copy(),
             'tensions': self.tensions.copy(),
             'command_lengths': self.command_lengths.copy(),
+            'n_taut': self.n_taut,
+            'cable_correction': self.L_corr.copy(),
         }

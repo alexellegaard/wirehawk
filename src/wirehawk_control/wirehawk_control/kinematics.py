@@ -1,26 +1,31 @@
 import numpy as np
 
-_GRAVITY = 9.80665  # m/s^2 — physical constant, matches the SDF <gravity>
-
 
 class CDPRKinematics:
     """
-    Geometric inverse kinematics + two forward-kinematics estimators for an
+    Geometric inverse kinematics + a single forward-kinematics cascade for an
     N-cable CDPR. The controller consumes free-span cable lengths (anchor/pulley
     -> TCP, in metres) — the raw-encoder -> free-span conversion lives in the
     bridge, not here.
 
-    IK is pure geometry (L_i = ||a_i - p||). FK has three flavours:
-      * `trilateration` — pure distance least-squares, no forces, no mass. Needs
-        only a rough seed. Used as the fallback and for the startup subset search.
-      * `static_equilibrium_fk` — a self-contained elastic solve: given the
-        measured lengths L_i, the cable axial stiffness EA and the payload mass,
-        find the position P where the straight elastic cable forces balance
-        gravity. Cable self-weight sag is NOT modelled; axial stretch is. Tension
-        is an internal variable of the solve, not a measurement.
-      * `taut_subset_fk` — startup estimate: trilaterate each 3-cable subset,
-        keep the candidates where the excluded cable is slack, pick the lowest z
-        (minimum potential energy). Robust to one loose cable and no initial guess.
+    IK is pure geometry (L_i = ||a_i - p||). FK is ONE solver
+    (`forward_kinematics`) that picks the estimate by how many cables are taut:
+      * 4 taut -> least-squares trilateration over all four.
+      * 3 taut -> exact trilateration of the three (leave-one-out: the excluded
+        cable's residual marks it slack).
+      * 2 taut -> two-cable static equilibrium (payload hangs in the vertical
+        plane of the pair).
+      * 1 taut -> hangs straight down from that anchor.
+      * 0 taut -> unobservable (returns unconverged).
+    No mass, no tension, no force balance for 3+ cables — the only force
+    assumption is the 2-/1-cable cases, where lengths alone under-determine
+    the pose.
+
+    Slack detection is warm-start + consistency, NOT residual magnitude: the
+    taut 3-cable subset triangulates nearest the previous estimate, while any
+    subset that includes a slack cable is dragged away from it. The excluded
+    cable's residual magnitude alone is unusable — it smears to ~the slack size
+    on the taut cables too.
     """
     def __init__(self, anchors: np.ndarray):
         self.anchors = np.asarray(anchors, dtype=float)
@@ -90,112 +95,138 @@ class CDPRKinematics:
                 break
         return P
 
-    def static_equilibrium_fk(self, lengths, EA, mass, P_init,
-                              gravity=_GRAVITY, max_iter=40, tol=1e-9,
-                              max_jump=1.0):
+    def two_cable_equilibrium(self, i, j, lengths):
+        """Static equilibrium of a payload hanging from two taut cables i, j.
+
+        The two cable tensions' horizontal components cancel, so the payload's
+        horizontal projection lies on the line through anchors i and j; the two
+        lengths then fix it uniquely (the payload hangs below the anchors).
+        Returns P, or None if the lengths cannot span the anchor separation
+        (the pair is not actually taut).
         """
-        Estimate the payload position from the measured cable lengths by solving
-        the elastic force balance (straight elastic cables, no self-weight sag):
+        ai = self.anchors[i]
+        aj = self.anchors[j]
+        Li = float(lengths[i])
+        Lj = float(lengths[j])
+        dh = aj[:2] - ai[:2]
+        d = float(np.linalg.norm(dh))
+        if d < 1e-9:
+            return None
+        uhat = dh / d
+        dz = float(aj[2] - ai[2])
 
-            sum_i T_i * u_i = m * g * z_hat
+        # Unknowns: t = signed horizontal distance from ai toward aj; z = height.
+        #   t^2 + (z - ai_z)^2 = Li^2 ; (d - t)^2 + (aj_z - z)^2 = Lj^2
+        # Subtract -> linear relation d*t + dz*z = B.
+        B = (Li * Li - Lj * Lj + d * d + aj[2] * aj[2] - ai[2] * ai[2]) / 2.0
 
-        with  T_i = EA * max(0, C_i - L_i)/L_i,  C_i = ||a_i - P||,  u_i = (a_i - P)/C_i.
+        if abs(dz) < 1e-9:
+            t = B / d
+            r2 = Li * Li - t * t
+            if r2 < 0.0:
+                return None
+            z = ai[2] - np.sqrt(r2)
+        else:
+            k = B / dz
+            A = 1.0 + (d / dz) ** 2
+            Bc = -2.0 * (k - ai[2]) * (d / dz)
+            Cc = (k - ai[2]) ** 2 - Li * Li
+            disc = Bc * Bc - 4.0 * A * Cc
+            if disc < 0.0:
+                return None
+            sq = np.sqrt(disc)
+            t1 = (-Bc + sq) / (2.0 * A)
+            t2 = (-Bc - sq) / (2.0 * A)
+            z1 = (B - d * t1) / dz
+            z2 = (B - d * t2) / dz
+            if z1 <= z2:
+                t, z = t1, z1
+            else:
+                t, z = t2, z2
 
-        Self-contained: needs only anchors, lengths, EA and payload mass. Tension
-        is computed from the elastic law inside the solve, never measured. Falls
-        back to a least-squares geometric estimate when Newton does not converge,
-        or when it converges to a spurious equilibrium far from the initial guess
-        (deep-slack configurations admit a non-physical below-floor root).
+        P = ai.copy()
+        P[0] += t * uhat[0]
+        P[1] += t * uhat[1]
+        P[2] = z
+        return P
 
-        Returns (P, converged).
-        """
-        lengths = np.asarray(lengths, dtype=float)
-        P = np.array(P_init, dtype=float)
-        gz = np.array([0.0, 0.0, mass * gravity])
+    def forward_kinematics(self, lengths, P_init, slack_threshold=0.10):
+        """Single FK: cascade keyed by the number of taut cables.
 
-        def residual(p):
-            d = self.anchors - p
-            C = np.linalg.norm(d, axis=1)
-            C = np.maximum(C, 1e-9)
-            u = d / C[:, None]
-            stretch = C - lengths
-            T = EA * np.maximum(stretch, 0.0) / np.maximum(lengths, 1e-9)
-            return (T[:, None] * u).sum(axis=0) - gz
+        0 slack: the leave-one-out fit nearest the previous estimate has a
+        consistent excluded residual -> 4-cable least-squares.
+        1 slack: that nearest fit excludes a cable whose residual is slack
+        (positive, above threshold) -> use the 3-cable fit.
+        2+ slack: the nearest fit's excluded cable is over-tight (no taut
+        3-cable subset stayed near the estimate) -> try each taut pair's static
+        equilibrium, then a single hanging cable, then unconverged.
 
-        converged = False
-        for _ in range(max_iter):
-            R = residual(P)
-            if np.linalg.norm(R) < tol:
-                converged = True
-                break
-            J = np.zeros((3, 3))
-            for j in range(3):
-                step = 1e-6 * abs(P[j]) + 1e-9
-                Pp = P.copy(); Pp[j] += step
-                Pm = P.copy(); Pm[j] -= step
-                J[:, j] = (residual(Pp) - residual(Pm)) / (2.0 * step)
-            try:
-                dP = np.linalg.solve(J, -R)
-            except np.linalg.LinAlgError:
-                break
-            if not np.all(np.isfinite(dP)):
-                break
-            P = P + dP
-
-        # Reject a converged-but-spurious root far from the trusted initial guess
-        # (deep-slack admits a below-floor equilibrium). Checked on the FINAL result,
-        # not intermediate steps — the first Newton step at the slack boundary is
-        # legitimately large (ill-conditioned Jacobian) but converges back nearby.
-        if converged and np.linalg.norm(P - P_init) > max_jump:
-            converged = False
-
-        # Reject physically impossible roots: the payload can't sit above the
-        # highest pulley or below the ground. The Newton can converge to an
-        # above-pulley equilibrium for mutually inconsistent (loose) lengths.
-        if converged and (P[2] > float(self.anchors[:, 2].max()) or P[2] < 0.0):
-            converged = False
-
-        if not converged:
-            # A slack cable has zero tension, so the elastic force balance has no
-            # unique equilibrium (ill-conditioned Newton). Fall back to the ROBUST
-            # subset trilateration, which ignores the slack cable — NOT the full
-            # least-squares, which averages the slack in and lands ~1 m off
-            # (below floor). Return its validity flag (True = a consistent taut
-            # subset was found).
-            P, converged = self.taut_subset_fk(lengths, P_init)
-
-        return P, converged
-
-    def taut_subset_fk(self, lengths, P_init=None):
-        """
-        Startup FK: trilaterate each 3-cable subset, keep the candidates where the
-        excluded cable is slack (its measured length >= the straight-line distance
-        to the candidate, within tolerance), and pick the lowest z — the payload
-        hangs as low as the taut cables allow (minimum potential energy). Handles
-        one loose/slack cable and needs no initial guess.
-
-        Returns (P, converged). converged=True when a consistent subset was found.
+        Returns (P, converged, n_taut).
         """
         lengths = np.asarray(lengths, dtype=float)
-        if P_init is None:
-            P_init = np.array([self.anchors[:, 0].mean(),
-                               self.anchors[:, 1].mean(), 1.5], dtype=float)
-        best = None
-        best_z = np.inf
-        for excl in range(self.num_cables):
-            keep = [i for i in range(self.num_cables) if i != excl]
+        P_init = np.asarray(P_init, dtype=float)
+        n = self.num_cables
+
+        # Level 1: leave-one-out. The taut subset triangulates nearest the
+        # previous estimate (the payload moves little per tick); a subset
+        # containing a slack cable is dragged away from it.
+        poses = [np.zeros(3) for _ in range(n)]
+        residuals = np.empty(n)
+        dists = np.empty(n)
+        for excl in range(n):
+            keep = [i for i in range(n) if i != excl]
             P = self.trilateration(lengths[keep], P_init, idx=keep)
-            d = np.linalg.norm(self.anchors - P, axis=1)
-            slack = lengths - d
-            # the excluded cable must be slack (loose): L_excl >= d_excl - tol
-            if slack[excl] >= -0.05:
-                if P[2] < best_z:
-                    best = P
-                    best_z = P[2]
-        if best is not None:
-            return best, True
-        # No consistent 3-cable subset: the measured lengths are mutually
-        # inconsistent (two or more slack cables, or a hardware fault). Do NOT
-        # degrade to the full least-squares — it averages the inconsistency into
-        # a wrong pose. Return the seed unconverged so the controller holds.
-        return np.array(P_init, dtype=float), False
+            poses[excl] = P
+            residuals[excl] = lengths[excl] - float(
+                np.linalg.norm(self.anchors[excl] - P))
+            dists[excl] = float(np.linalg.norm(P - P_init))
+
+        j = int(np.argmin(dists))
+
+        if residuals[j] > slack_threshold:
+            # 1 slack: the nearest fit excludes the slack cable -> 3 taut.
+            return poses[j], True, n - 1
+
+        if residuals[j] < -slack_threshold:
+            # The nearest fit's excluded cable is OVER-TIGHT: no taut 3-cable
+            # subset stayed near the previous estimate -> 2+ slack.
+            # NOTE: reliable 2-slack detection needs RANSAC / a temporal prior
+            # (on the to-do list); this over-tight trigger is a best-effort.
+            P, n_taut = self._two_cable_cascade(lengths, slack_threshold)
+            if P is not None:
+                return P, True, n_taut
+            P, n_taut = self._one_cable_cascade(lengths, slack_threshold)
+            if P is not None:
+                return P, True, n_taut
+            return P_init.copy(), False, 0
+
+        # 0 slack: the nearest fit's excluded cable is consistent -> all taut.
+        return self.trilateration(lengths, P_init), True, n
+
+    def _two_cable_cascade(self, lengths, slack_threshold):
+        """Try each taut pair's static equilibrium; the other two cables must
+        read slack. Returns (P, n_taut) or (None, 0)."""
+        n = self.num_cables
+        for i in range(n):
+            for j in range(i + 1, n):
+                P = self.two_cable_equilibrium(i, j, lengths)
+                if P is None:
+                    continue
+                others = [k for k in range(n) if k != i and k != j]
+                if all(lengths[k] - float(np.linalg.norm(self.anchors[k] - P))
+                       > slack_threshold for k in others):
+                    return P, 2
+        return None, 0
+
+    def _one_cable_cascade(self, lengths, slack_threshold):
+        """Try each single taut cable (payload hangs straight down); the other
+        three must read slack. Returns (P, n_taut) or (None, 0)."""
+        n = self.num_cables
+        for i in range(n):
+            P = self.anchors[i].copy()
+            P[2] -= float(lengths[i])
+            others = [k for k in range(n) if k != i]
+            if all(lengths[k] - float(np.linalg.norm(self.anchors[k] - P))
+                   > slack_threshold for k in others):
+                return P, 1
+        return None, 0

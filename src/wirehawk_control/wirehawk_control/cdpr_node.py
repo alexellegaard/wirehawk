@@ -46,6 +46,9 @@ class CDPRNode(Node):
         self.declare_parameter('payload_mass', rclpy.Parameter.Type.DOUBLE)
         self.declare_parameter('fk_gain', rclpy.Parameter.Type.DOUBLE)
         self.declare_parameter('tcp_attachment_length', 0.0)
+        self.declare_parameter('slack_threshold', 0.10)
+        self.declare_parameter('cable_correction_gain', 0.3)
+        self.declare_parameter('cable_correction_clip', 2.0)
         # Startup-race guard: publish nothing until the first valid feedback
         # arrives (set True for backend:=real). False for the sim, whose bridge
         # only echoes commands and would otherwise deadlock.
@@ -77,6 +80,9 @@ class CDPRNode(Node):
             fk_gain=float(self.get_parameter('fk_gain').value),
             max_cable_speed=float(self.get_parameter('max_cable_speed').value),
             max_cable_accel=float(self.get_parameter('max_cable_accel').value),
+            slack_threshold=float(self.get_parameter('slack_threshold').value),
+            cable_correction_gain=float(self.get_parameter('cable_correction_gain').value),
+            cable_correction_clip=float(self.get_parameter('cable_correction_clip').value),
         )
 
         self.last_cmd_time = self.get_clock().now()
