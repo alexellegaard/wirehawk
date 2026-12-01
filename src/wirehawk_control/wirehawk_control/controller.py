@@ -37,7 +37,7 @@ class CDPRController:
         self.fk_gain = float(fk_gain)
         self.max_cable_speed = float(max_cable_speed)   # m/s (free span)
         self.max_cable_accel = float(max_cable_accel)   # m/s^2
-        self.slack_threshold = float(slack_threshold)           # m: residual above this = slack
+        self.slack_threshold = float(slack_threshold)           # m: compression gate (no cable may read below -this)
         self.cable_correction_gain = float(cable_correction_gain)  # 1/s: tension-maintenance gain
         self.cable_correction_clip = float(cable_correction_clip)  # m: anti-windup bound
 
@@ -50,6 +50,7 @@ class CDPRController:
         self.L_integral = np.zeros(self.kinematics.num_cables, dtype=float)
         self.L_corr = np.zeros(self.kinematics.num_cables, dtype=float)
         self.n_taut = self.kinematics.num_cables
+        self.P_est_prev2 = self.P_est.copy()   # two-tick history for the FK's temporal prior
         self.fk_converged = True
         self.tensions = np.zeros(self.kinematics.num_cables, dtype=float)
         self.command_lengths = self.L_m.copy()          # free-span [m]
@@ -112,11 +113,14 @@ class CDPRController:
                 self.command_lengths = self.L_m.copy()
                 self.resumed = True
 
-        # 4. FK from MEASURED lengths (not the commanded ones) — a single cascade
-        #    that picks the solver by how many cables are taut (leave-one-out
-        #    residual), so there is no startup/runtime solver switch.
+        # 4. FK from MEASURED lengths (not the commanded ones) — one solver that
+        #    predicts the pose with a temporal prior (this tick's seed and the one
+        #    two ticks ago) and selects among all taut-count hypotheses.
+        P_prev = self.P_est
+        P_prev2 = self.P_est_prev2
         self.P_est, self.fk_converged, self.n_taut = self.kinematics.forward_kinematics(
-            self.L_m, self.P_est, self.slack_threshold)
+            self.L_m, P_prev, P_prev2, self.slack_threshold)
+        self.P_est_prev2 = P_prev
         # Reject an unphysical FK pose (outside the workspace — e.g. below the
         # floor from miscalibrated lengths) instead of clipping it into the
         # workspace and latching to the clipped phantom pose. Holding is the

@@ -9,23 +9,24 @@ class CDPRKinematics:
     bridge, not here.
 
     IK is pure geometry (L_i = ||a_i - p||). FK is ONE solver
-    (`forward_kinematics`) that picks the estimate by how many cables are taut:
+    (`forward_kinematics`) that predicts the pose with a temporal prior, then
+    selects among EVERY taut-count hypothesis (4 / 3 / 2 / 1 cables) by proximity
+    to that prediction — the winning hypothesis IS the taut count:
       * 4 taut -> least-squares trilateration over all four.
-      * 3 taut -> exact trilateration of the three (leave-one-out: the excluded
-        cable's residual marks it slack).
+      * 3 taut -> exact trilateration of the three (the excluded cable is slack).
       * 2 taut -> two-cable static equilibrium (payload hangs in the vertical
         plane of the pair).
       * 1 taut -> hangs straight down from that anchor.
-      * 0 taut -> unobservable (returns unconverged).
     No mass, no tension, no force balance for 3+ cables — the only force
     assumption is the 2-/1-cable cases, where lengths alone under-determine
     the pose.
 
-    Slack detection is warm-start + consistency, NOT residual magnitude: the
-    taut 3-cable subset triangulates nearest the previous estimate, while any
-    subset that includes a slack cable is dragged away from it. The excluded
-    cable's residual magnitude alone is unusable — it smears to ~the slack size
-    on the taut cables too.
+    Slack detection is a temporal prior, NOT residual magnitude: the prior
+    P_pred = P_prev + (P_prev - P_prev2) predicts where the payload is (it moves
+    little per tick), the correct hypothesis triangulates near it, and a
+    slack-contaminated hypothesis is dragged away from it. A residual threshold
+    is used only as a physical validity gate: no cable may be in compression
+    (residual < -threshold), which rejects spurious low-order hypotheses.
     """
     def __init__(self, anchors: np.ndarray):
         self.anchors = np.asarray(anchors, dtype=float)
@@ -150,83 +151,64 @@ class CDPRKinematics:
         P[2] = z
         return P
 
-    def forward_kinematics(self, lengths, P_init, slack_threshold=0.10):
-        """Single FK: cascade keyed by the number of taut cables.
+    def forward_kinematics(self, lengths, P_prev, P_prev2, slack_threshold=0.10):
+        """Single FK: select the best pose among all taut-count hypotheses by
+        proximity to a temporal prior.
 
-        0 slack: the leave-one-out fit nearest the previous estimate has a
-        consistent excluded residual -> 4-cable least-squares.
-        1 slack: that nearest fit excludes a cable whose residual is slack
-        (positive, above threshold) -> use the 3-cable fit.
-        2+ slack: the nearest fit's excluded cable is over-tight (no taut
-        3-cable subset stayed near the estimate) -> try each taut pair's static
-        equilibrium, then a single hanging cable, then unconverged.
+        The prior is a linear one-tick extrapolation of the last two estimates,
+        P_pred = P_prev + (P_prev - P_prev2). Every candidate pose is generated
+        (4-cable LS, four 3-cable fits, six 2-cable equilibria, four 1-cable
+        hang-downs), seeded from P_pred, and the one CLOSEST to P_pred wins.
+        Near-ties (within 1 mm) prefer the higher-taut (fuller) model.
+
+        The prediction discriminates which cable(s) are slack — the correct
+        hypothesis triangulates near it, a slack-contaminated one is dragged
+        away. A residual threshold is still needed, but only as a physical
+        validity gate: a hanging payload can never have a cable in COMPRESSION
+        (residual below -threshold), so any candidate that requires one is
+        rejected. This rejects the spurious low-order hypotheses (a 2-cable
+        equilibrium that happens to sit near a bad prior but over-stretches a
+        third cable) that the prediction alone would wrongly pick.
 
         Returns (P, converged, n_taut).
         """
         lengths = np.asarray(lengths, dtype=float)
-        P_init = np.asarray(P_init, dtype=float)
+        P_prev = np.asarray(P_prev, dtype=float)
+        P_prev2 = np.asarray(P_prev2, dtype=float)
         n = self.num_cables
 
-        # Level 1: leave-one-out. The taut subset triangulates nearest the
-        # previous estimate (the payload moves little per tick); a subset
-        # containing a slack cable is dragged away from it.
-        poses = [np.zeros(3) for _ in range(n)]
-        residuals = np.empty(n)
-        dists = np.empty(n)
+        # Temporal prior: linear one-tick extrapolation (dt cancels).
+        P_pred = P_prev + (P_prev - P_prev2)
+
+        # Candidates ordered 4 -> 3 -> 2 -> 1 taut, so a near-tie prefers the
+        # fullest (most-taut) model.
+        cands = [(self.trilateration(lengths, P_pred), n)]
         for excl in range(n):
             keep = [i for i in range(n) if i != excl]
-            P = self.trilateration(lengths[keep], P_init, idx=keep)
-            poses[excl] = P
-            residuals[excl] = lengths[excl] - float(
-                np.linalg.norm(self.anchors[excl] - P))
-            dists[excl] = float(np.linalg.norm(P - P_init))
-
-        j = int(np.argmin(dists))
-
-        if residuals[j] > slack_threshold:
-            # 1 slack: the nearest fit excludes the slack cable -> 3 taut.
-            return poses[j], True, n - 1
-
-        if residuals[j] < -slack_threshold:
-            # The nearest fit's excluded cable is OVER-TIGHT: no taut 3-cable
-            # subset stayed near the previous estimate -> 2+ slack.
-            # NOTE: reliable 2-slack detection needs RANSAC / a temporal prior
-            # (on the to-do list); this over-tight trigger is a best-effort.
-            P, n_taut = self._two_cable_cascade(lengths, slack_threshold)
-            if P is not None:
-                return P, True, n_taut
-            P, n_taut = self._one_cable_cascade(lengths, slack_threshold)
-            if P is not None:
-                return P, True, n_taut
-            return P_init.copy(), False, 0
-
-        # 0 slack: the nearest fit's excluded cable is consistent -> all taut.
-        return self.trilateration(lengths, P_init), True, n
-
-    def _two_cable_cascade(self, lengths, slack_threshold):
-        """Try each taut pair's static equilibrium; the other two cables must
-        read slack. Returns (P, n_taut) or (None, 0)."""
-        n = self.num_cables
+            cands.append((self.trilateration(lengths[keep], P_pred, idx=keep), n - 1))
         for i in range(n):
             for j in range(i + 1, n):
                 P = self.two_cable_equilibrium(i, j, lengths)
-                if P is None:
-                    continue
-                others = [k for k in range(n) if k != i and k != j]
-                if all(lengths[k] - float(np.linalg.norm(self.anchors[k] - P))
-                       > slack_threshold for k in others):
-                    return P, 2
-        return None, 0
-
-    def _one_cable_cascade(self, lengths, slack_threshold):
-        """Try each single taut cable (payload hangs straight down); the other
-        three must read slack. Returns (P, n_taut) or (None, 0)."""
-        n = self.num_cables
+                if P is not None:
+                    cands.append((P, 2))
         for i in range(n):
             P = self.anchors[i].copy()
             P[2] -= float(lengths[i])
-            others = [k for k in range(n) if k != i]
-            if all(lengths[k] - float(np.linalg.norm(self.anchors[k] - P))
-                   > slack_threshold for k in others):
-                return P, 1
-        return None, 0
+            cands.append((P, 1))
+
+        best_P = None
+        best_d = np.inf
+        best_n = -1
+        for P, n_taut in cands:
+            r = lengths - np.linalg.norm(self.anchors - P, axis=1)
+            if np.min(r) < -slack_threshold:
+                continue  # a cable would be in compression -> physically impossible
+            d = float(np.linalg.norm(P - P_pred))
+            if d < best_d - 1e-3 or (d <= best_d + 1e-3 and n_taut > best_n):
+                best_P, best_d, best_n = P, d, n_taut
+
+        if best_P is None:
+            # No physically valid candidate -> lengths are inconsistent garbage.
+            return P_pred.copy(), False, 0
+
+        return best_P, True, best_n

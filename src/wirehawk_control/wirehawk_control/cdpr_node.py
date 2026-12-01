@@ -80,9 +80,9 @@ class CDPRNode(Node):
             fk_gain=float(self.get_parameter('fk_gain').value),
             max_cable_speed=float(self.get_parameter('max_cable_speed').value),
             max_cable_accel=float(self.get_parameter('max_cable_accel').value),
-            slack_threshold=float(self.get_parameter('slack_threshold').value),
             cable_correction_gain=float(self.get_parameter('cable_correction_gain').value),
             cable_correction_clip=float(self.get_parameter('cable_correction_clip').value),
+            slack_threshold=float(self.get_parameter('slack_threshold').value),
         )
 
         self.last_cmd_time = self.get_clock().now()
