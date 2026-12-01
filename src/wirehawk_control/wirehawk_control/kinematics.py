@@ -151,6 +151,23 @@ class CDPRKinematics:
         P[2] = z
         return P
 
+    def leave_one_out_residuals(self, lengths, P_init):
+        """For each cable, fit the other three and report the excluded cable's
+        residual r_j = L_j - ||a_j - P|| (positive = slack). This concentrates
+        a slack cable's excess length on ITS residual (unlike the 4-cable LS,
+        which smears it), so it is the clean diagnostic for which cable is
+        loose. Used for telemetry, not for the FK selection.
+        """
+        n = self.num_cables
+        lengths = np.asarray(lengths, dtype=float)
+        P_init = np.asarray(P_init, dtype=float)
+        r = np.empty(n)
+        for excl in range(n):
+            keep = [i for i in range(n) if i != excl]
+            P = self.trilateration(lengths[keep], P_init, idx=keep)
+            r[excl] = lengths[excl] - float(np.linalg.norm(self.anchors[excl] - P))
+        return r
+
     def forward_kinematics(self, lengths, P_prev, P_prev2, slack_threshold=0.10):
         """Single FK: select the best pose among all taut-count hypotheses by
         proximity to a temporal prior.
@@ -178,8 +195,10 @@ class CDPRKinematics:
         P_prev2 = np.asarray(P_prev2, dtype=float)
         n = self.num_cables
 
-        # Temporal prior: linear one-tick extrapolation (dt cancels).
-        P_pred = P_prev + (P_prev - P_prev2)
+        # Temporal prior: damped one-tick extrapolation (dt cancels). alpha < 1
+        # smooths the prior so a noisy velocity estimate during the settling
+        # transient doesn't make the FK bounce between hypotheses.
+        P_pred = P_prev + 0.5 * (P_prev - P_prev2)
 
         # Candidates ordered 4 -> 3 -> 2 -> 1 taut, so a near-tie prefers the
         # fullest (most-taut) model. Each carries a taut-mask naming WHICH cables
