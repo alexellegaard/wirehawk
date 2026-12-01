@@ -22,7 +22,7 @@ from .kinematics import CDPRKinematics
 class CDPRController:
     def __init__(self, anchors, start_pos, ws_min, ws_max, max_speed, max_accel, max_decel,
                  EA, mass, fk_gain, max_cable_speed, max_cable_accel,
-                 slack_threshold=0.10, cable_correction_gain=0.5, cable_correction_clip=2.0):
+                 slack_threshold=0.10, cable_correction_gain=0.3, cable_correction_clip=2.0):
         self.kinematics = CDPRKinematics(np.asarray(anchors, dtype=float))
         self.start_pos = np.asarray(start_pos, dtype=float)
         self.ws_min = np.asarray(ws_min, dtype=float)
@@ -195,13 +195,16 @@ class CDPRController:
         # 6b. Cable-correction controller (tension maintenance): pull slack
         # cables toward their ideal length for the estimated pose. e_rt < 0 on
         # a slack cable (its measured length exceeds the chord) and ~0 on taut
-        # cables (the FK fit them exactly), so this winds in only slack cables
-        # and self-limits as they come taut (e_rt -> 0 as the cable closes, so
-        # the integral naturally stops). No anti-windup: the command's own rate
-        # limit already bounds the physical wind-in speed.
+        # cables (the FK fit them exactly), so this winds in only slack cables.
+        # Anti-windup: freeze it while the command is rate-limited. The
+        # feedforward IK(target) ALREADY winds a slack cable in to just-taut, so
+        # integrating e_rt on top of that would over-tension (double-count);
+        # gating on command_was_clamped skips the correction during the
+        # feedforward's own wind-in transient.
         L_ideal = self.kinematics.compute_commanded_lengths(self.P_est)
         e_rt = L_ideal - self.L_m
-        self.L_corr += self.cable_correction_gain * e_rt * dt
+        self.L_corr += np.where(self.command_was_clamped, 0.0,
+                                self.cable_correction_gain * e_rt * dt)
         self.L_corr = np.clip(self.L_corr, -self.cable_correction_clip,
                               self.cable_correction_clip)
 

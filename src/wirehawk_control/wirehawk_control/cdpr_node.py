@@ -47,7 +47,7 @@ class CDPRNode(Node):
         self.declare_parameter('fk_gain', rclpy.Parameter.Type.DOUBLE)
         self.declare_parameter('tcp_attachment_length', 0.0)
         self.declare_parameter('slack_threshold', 0.10)
-        self.declare_parameter('cable_correction_gain', 0.5)
+        self.declare_parameter('cable_correction_gain', 0.3)
         self.declare_parameter('cable_correction_clip', 2.0)
         # Startup-race guard: publish nothing until the first valid feedback
         # arrives (set True for backend:=real). False for the sim, whose bridge
