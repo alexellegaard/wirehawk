@@ -83,13 +83,13 @@ class CDPRKinematics:
             u = d / C[:, None]          # (n,3) unit vectors from payload to anchors
             r = C - L                   # (n,) residuals
             J = -u                      # dr_i/dP = -u_i
-            JtJ = J.T @ J
+            JtJ = J.T @ J + 1e-3 * np.eye(3)
             Jtr = J.T @ r
             try:
                 dP = np.linalg.solve(JtJ, -Jtr)
             except np.linalg.LinAlgError:
                 break
-            if not np.all(np.isfinite(dP)):
+            if not np.all(np.isfinite(dP)) or float(np.linalg.norm(dP)) > 100.0:
                 break
             P = P + dP
             if np.linalg.norm(dP) < 1e-9:
@@ -168,7 +168,8 @@ class CDPRKinematics:
             r[excl] = lengths[excl] - float(np.linalg.norm(self.anchors[excl] - P))
         return r
 
-    def forward_kinematics(self, lengths, P_prev, P_prev2, slack_threshold=0.02):
+    def forward_kinematics(self, lengths, P_prev, P_prev2, slack_threshold=0.02,
+                           prev_n_taut=None, prev_taut_mask=None):
         """Single FK: detect the taut-cable set and reconstruct the pose.
 
         Fast path:
@@ -196,7 +197,11 @@ class CDPRKinematics:
         # 1. 4-cable LS — consistent lengths => all taut.
         P4 = self.trilateration(lengths, P_pred)
         r4 = lengths - np.linalg.norm(self.anchors - P4, axis=1)
-        if float(np.linalg.norm(r4)) <= slack_threshold:
+        # Hysteresis: once slack is detected, require a stronger consistency signal
+        # to declare "all taut" again — prevents 4<->3 flicker when the residual
+        # norm hovers at the threshold.
+        thr = slack_threshold * 0.5 if (prev_n_taut is not None and prev_n_taut < n) else slack_threshold
+        if float(np.linalg.norm(r4)) <= thr:
             return P4, True, n, np.ones(n, dtype=bool)
 
         # 2. Single slack: solve for the per-cable slack vector.
@@ -206,6 +211,15 @@ class CDPRKinematics:
         except np.linalg.LinAlgError:
             delta = np.zeros(n)
         k = int(np.argmax(delta))
+        # Sticky cable identity: keep the previous single slack cable unless the
+        # new argmax is clearly (2x) slacker — stops the 2<->3 dipole flip from
+        # oscillating the TCP for marginal slack.
+        if prev_taut_mask is not None and prev_n_taut == n - 1:
+            prev_slack = np.where(~prev_taut_mask)[0]
+            if prev_slack.size == 1:
+                x = int(prev_slack[0])
+                if x != k and delta[x] > 0.0 and delta[k] < 2.0 * delta[x]:
+                    k = x
         keep = [i for i in range(n) if i != k]
         P3 = self.trilateration(lengths[keep], P_pred, idx=keep)
         mask = np.ones(n, dtype=bool)

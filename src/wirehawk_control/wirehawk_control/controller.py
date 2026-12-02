@@ -123,7 +123,7 @@ class CDPRController:
         P_prev = self.P_est
         P_prev2 = self.P_est_prev2
         self.P_est, self.fk_converged, self.n_taut, self.taut_mask = self.kinematics.forward_kinematics(
-            self.L_m, P_prev, P_prev2, self.slack_threshold)
+            self.L_m, P_prev, P_prev2, self.slack_threshold, self.n_taut, self.taut_mask)
         self.P_est_prev2 = P_prev
         # Reject an unphysical FK pose (outside the workspace — e.g. below the
         # floor from miscalibrated lengths) instead of clipping it into the
