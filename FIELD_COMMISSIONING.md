@@ -58,7 +58,7 @@ python3 src/wirehawk_control/scripts/commission_field.py
 
 - [ ] Writes `cdpr_params_field.yaml` (anchors with per-mast z, workspace box, start_position) and updates the SDF.
 
-> **Sim note:** the Gazebo cable plugin still reads a single `anchor_height` (3.0) for all four cables, so the *sim* models every mast at the same height. Per-mast heights only affect the **field** (`backend:=real`) until the plugin is extended — this does not block field commissioning.
+> **Sim note:** `commission_field.py` also writes the four `PULLEY_Z` values into the sim (`<anchor_heights>` in the SDF plus per-mast pillar heights), so the sim models per-mast heights the same as the field.
 
 ## 4. Motor direction check — first setup only (skip if the yaml already has a known-good `direction`)
 

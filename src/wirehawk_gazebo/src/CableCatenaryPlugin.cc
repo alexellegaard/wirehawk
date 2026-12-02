@@ -16,6 +16,7 @@
 #include <mutex>
 #include <algorithm>
 #include <string>
+#include <sstream>
 #include <functional>
 #include <cmath>
 #include <chrono>
@@ -228,7 +229,7 @@ namespace wirehawk {
     double axial_stiffness_ = 0.0;        // N     E*A, cable axial rigidity (stretch)
     double max_tension_ = 0.0;            // N     safety clamp on cable force
     double payload_drag_ = 0.0;           // N*s/m world-frame drag (settling)
-    double anchor_height_ = 0.0;          // m     z of the anchor (top of the mast)
+    std::vector<double> anchor_heights_;   // m     per-mast anchor z (top of each mast), slave order
     double gravity_ = 0.0;                // m/s^2 gravity magnitude for cable self-weight
     double slack_transition_strain_ = 0.0;// [-]   strain band for the smooth taut->slack ramp
     double tcp_attachment_length_ = 0.0;  // m     rope-end -> payload offset (elastic band);
@@ -267,7 +268,24 @@ namespace wirehawk {
       readParam("axial_stiffness", axial_stiffness_);
       readParam("max_tension", max_tension_);
       readParam("payload_drag", payload_drag_);
-      readParam("anchor_height", anchor_height_);
+      // Per-mast anchor height: prefer <anchor_heights> (4 values, slave order,
+      // one per mast); fall back to a single <anchor_height> broadcast to all
+      // four for the uniform worlds.
+      if (_sdf && _sdf->HasElement("anchor_heights")) {
+        std::istringstream iss(_sdf->Get<std::string>("anchor_heights"));
+        double h;
+        while (iss >> h) anchor_heights_.push_back(h);
+      } else if (_sdf && _sdf->HasElement("anchor_height")) {
+        anchor_heights_.assign(4, _sdf->Get<double>("anchor_height"));
+      } else {
+        gzerr << "CableCatenaryPlugin: missing <anchor_heights> (or <anchor_height>) parameter\n";
+        missing = true;
+      }
+      if (anchor_heights_.size() != 4) {
+        gzerr << "CableCatenaryPlugin: <anchor_heights> must have 4 values, got "
+              << anchor_heights_.size() << "\n";
+        missing = true;
+      }
       readParam("gravity", gravity_);
       readParam("slack_transition_strain", slack_transition_strain_);
       // Optional (default 0 = no band): elastic band between rope end and payload.
@@ -334,7 +352,7 @@ namespace wirehawk {
 
         if (pillar_entity != gz::sim::kNullEntity) {
           gz::math::Pose3d pose = gz::sim::worldPose(pillar_entity, _ecm);
-          anchors_.push_back(gz::math::Vector3d(pose.Pos().X(), pose.Pos().Y(), anchor_height_));
+          anchors_.push_back(gz::math::Vector3d(pose.Pos().X(), pose.Pos().Y(), anchor_heights_[anchors_.size()]));
         }
       }
 
@@ -374,8 +392,10 @@ namespace wirehawk {
 
       gzmsg << "CableCatenaryPlugin configured: mu=" << linear_density_
             << " kg/m, EA=" << axial_stiffness_ << " N, max_tension=" << max_tension_
-            << " N, payload_drag=" << payload_drag_ << " N*s/m, anchor_h=" << anchor_height_
-            << " m, g=" << gravity_ << ", slack_transition_strain=" << slack_transition_strain_
+            << " N, payload_drag=" << payload_drag_ << " N*s/m, anchor_heights=["
+            << anchor_heights_[0] << ", " << anchor_heights_[1] << ", "
+            << anchor_heights_[2] << ", " << anchor_heights_[3]
+            << "] m, g=" << gravity_ << ", slack_transition_strain=" << slack_transition_strain_
             << "\n";
     }
 

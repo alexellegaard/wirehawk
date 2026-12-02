@@ -147,14 +147,23 @@ def main():
     print(f"  anchors x{na}, workspace_min x{nw1}, workspace_max x{nw2}, "
           f"start_position x{ns} (everything else preserved)")
 
-    # --- also update the Gazebo world (pillar poses + payload home) so sim == field ---
+    # --- also update the Gazebo world (pillar poses/heights, anchor_heights,
+    #     payload home) so sim == field ---
     sdf_path = os.path.expanduser(
         "~/wirehawk/src/wirehawk_gazebo/worlds/wirehawk_world_field.sdf")
     if os.path.exists(sdf_path):
         txt = open(sdf_path).read()
         for i, (x, y) in enumerate(anchors_xy, start=1):
+            h = pulley_z[i - 1]
+            # Pillar cylinder is centred on its origin: pose-z = h/2 puts the
+            # base on the ground and the top at the pulley height; length = h.
             txt = re.sub(rf'(<model name="pillar_{i}">\s*<static>true</static>\s*<pose>)[^<]+(</pose>)',
-                         rf'\g<1>{x:.4f} {y:.4f} 1.5 0 0 0\g<2>', txt, count=1, flags=re.S)
+                         rf'\g<1>{x:.4f} {y:.4f} {h/2:.4f} 0 0 0\g<2>', txt, count=1, flags=re.S)
+            txt = re.sub(rf'(<model name="pillar_{i}">.*?<length>)[^<]+(</length>)',
+                         rf'\g<1>{h:.4f}\g<2>', txt, count=1, flags=re.S)
+        txt = re.sub(r'<anchor_heights>[^<]*</anchor_heights>',
+                     '<anchor_heights>' + " ".join(f"{z:.4f}" for z in pulley_z) + '</anchor_heights>',
+                     txt, count=1)
         if new_start is not None:
             txt = re.sub(r'(<model name="payload">\s*<pose>)[^<]+(</pose>)',
                          rf'\g<1>{new_start[0]:.4f} {new_start[1]:.4f} {new_start[2]:.4f} 0 0 0\g<2>',
