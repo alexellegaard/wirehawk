@@ -12,9 +12,10 @@ this after a mast move never silently reverts a hand-edited value.
 
 Usage:
   1. Fill ANCHORS_XY from mast_position.py (SLAVE order a0=mast1 … a3=mast4).
-  2. Optionally fill DISTS_3D or DISTS_2D (+ TCP_HEIGHT) for the home; leave both
+  2. Fill PULLEY_Z with the four pulley heights (laser level, SLAVE order mast1..mast4).
+  3. Optionally fill DISTS_3D or DISTS_2D (+ TCP_HEIGHT) for the home; leave both
      None to keep the existing start_position.
-  3. python3 commission_field.py
+  4. python3 commission_field.py
 
 Requires numpy (the ROS2 control env has it).
 """

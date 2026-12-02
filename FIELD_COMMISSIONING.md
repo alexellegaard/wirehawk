@@ -32,9 +32,9 @@ colcon build --packages-select wirehawk_msgs wirehawk_ethercat_bridge
 
 If a machine doesn't have the repo yet, `git clone <url> ~/wirehawk` first, then the same build. **Build `wirehawk_msgs` and the bridge together** — a stale msgs build makes the controller drop every feedback message and run blind.
 
-## 2. Measure the masts (laptop)
+## 2. Measure the masts (laptop — just a laser in the field, no Pi)
 
-Shoot all six pairwise mast distances. Edit `src/wirehawk_control/scripts/mast_position.py` → `MEASUREMENTS` (six values, labeled by mast pair), then:
+**Horizontal positions** — shoot all six pairwise mast distances. Edit `src/wirehawk_control/scripts/mast_position.py` → `MEASUREMENTS` (six values, labeled by mast pair), then:
 
 ```bash
 python3 src/wirehawk_control/scripts/mast_position.py
@@ -43,15 +43,22 @@ python3 src/wirehawk_control/scripts/mast_position.py
 - [ ] Prints mast 1–4 positions in the field frame (`+x` = right standing behind mast 1, `+y` = up).
 - [ ] Residuals ≤ ~0.05 m. A residual ~0.3 m = a measurement is still wrong.
 
+**Pulley heights** — set up the laser level in the field and measure the height of each top pulley (the cable exit point, not the mast top) above the ground. Record all four in **SLAVE order** (mast1 → mast2 → mast3 → mast4, clockwise). The terrain is non-planar, so measure each mast — do not assume one value fits all four.
+
 ## 3. Write anchors + config (laptop)
 
-Edit `src/wirehawk_control/scripts/commission_field.py` → `ANCHORS_XY` (the 4 anchors from step 2, in **SLAVE order** — a0=mast1, a1=mast2, a2=mast3, a3=mast4, the clockwise daisy-chain). If the masts haven't moved, leave as-is.
+Edit `src/wirehawk_control/scripts/commission_field.py`:
+
+- `ANCHORS_XY` — the 4 anchors from step 2, in **SLAVE order** (a0=mast1, a1=mast2, a2=mast3, a3=mast4, the clockwise daisy-chain). If the masts haven't moved, leave as-is.
+- `PULLEY_Z` — the four pulley heights from step 2, **SLAVE order** (mast1 → mast2 → mast3 → mast4), one value per mast.
 
 ```bash
 python3 src/wirehawk_control/scripts/commission_field.py
 ```
 
-- [ ] Writes `cdpr_params_field.yaml` (anchors) and updates the SDF.
+- [ ] Writes `cdpr_params_field.yaml` (anchors with per-mast z, workspace box, start_position) and updates the SDF.
+
+> **Sim note:** the Gazebo cable plugin still reads a single `anchor_height` (3.0) for all four cables, so the *sim* models every mast at the same height. Per-mast heights only affect the **field** (`backend:=real`) until the plugin is extended — this does not block field commissioning.
 
 ## 4. Motor direction check — first setup only (skip if the yaml already has a known-good `direction`)
 
@@ -133,7 +140,7 @@ Checks:
 | File | Machine | What edits it |
 |---|---|---|
 | `src/wirehawk_control/scripts/mast_position.py` | laptop | `MEASUREMENTS` (6 distances) — you |
-| `src/wirehawk_control/scripts/commission_field.py` | laptop | `ANCHORS_XY` — you |
+| `src/wirehawk_control/scripts/commission_field.py` | laptop | `ANCHORS_XY`, `PULLEY_Z` — you |
 | `src/wirehawk_control/config/cdpr_params_field.yaml` | laptop | `anchors`, `workspace_*`, `payload_mass`, `tcp_attachment_length` — you / `commission_field.py` |
 | `src/wirehawk_ethercat_bridge/config/ethercat_bridge.yaml` | laptop → Pi | `zero_ticks` (`log_zeros.py`), `mast_run`, `direction` — you |
 | `src/wirehawk_gazebo/worlds/wirehawk_world_field.sdf` | laptop | generated (`commission_field.py`) + launch-templated |
