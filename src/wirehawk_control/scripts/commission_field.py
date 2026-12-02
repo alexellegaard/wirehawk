@@ -28,7 +28,8 @@ WORLD = "field"                  # output: cdpr_params_<WORLD>.yaml
 # Per-mast anchor/top-pulley height [m], SLAVE (daisy-chain) order mast1..mast4.
 # Terrain is NON-PLANAR, so measure each mast's pulley height with a laser/water
 # level and fill all four — do NOT assume a single uniform value.
-PULLEY_Z = [3.0, 3.0, 3.0, 3.0]
+# PULLEY_Z = [3.0, 3.0, 3.0, 3.0]
+PULLEY_Z = [2.41, 2.65, 2.13, 1.84]
 ANCHORS_XY = [                   # from mast_position.py, SLAVE (daisy-chain) order a0..a3:
                                  # mast1 -> mast2 -> mast3 -> mast4 (clockwise). +x = right (field view).
     (6.8610,  -11.2230),         # a0 = mast 1

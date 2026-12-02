@@ -45,10 +45,10 @@
     <!-- Pillar 1 (cable 0 = mast 1) -->
     <model name="pillar_1">
       <static>true</static>
-      <pose>6.8610 -11.2230 1.5 0 0 0</pose>
+      <pose>6.8610 -11.2230 1.2050 0 0 0</pose>
       <link name="link">
         <visual name="visual">
-          <geometry><cylinder><radius>0.2</radius><length>3.0</length></cylinder></geometry>
+          <geometry><cylinder><radius>0.2</radius><length>2.4100</length></cylinder></geometry>
           <material><ambient>0.2 0.4 0.8 1</ambient><diffuse>0.2 0.4 0.8 1</diffuse></material>
         </visual>
       </link>
@@ -86,10 +86,10 @@
     <!-- Pillar 2 (cable 1 = mast 2) -->
     <model name="pillar_2">
       <static>true</static>
-      <pose>-9.9419 -11.2230 1.5 0 0 0</pose>
+      <pose>-9.9419 -11.2230 1.3250 0 0 0</pose>
       <link name="link">
         <visual name="visual">
-          <geometry><cylinder><radius>0.2</radius><length>3.0</length></cylinder></geometry>
+          <geometry><cylinder><radius>0.2</radius><length>2.6500</length></cylinder></geometry>
           <material><ambient>0.2 0.4 0.8 1</ambient><diffuse>0.2 0.4 0.8 1</diffuse></material>
         </visual>
       </link>
@@ -157,10 +157,10 @@
     <!-- Pillar 3 (cable 2 = mast 3) -->
     <model name="pillar_3">
       <static>true</static>
-      <pose>-8.5653 8.9122 1.5 0 0 0</pose>
+      <pose>-8.5653 8.9122 1.0650 0 0 0</pose>
       <link name="link">
         <visual name="visual">
-          <geometry><cylinder><radius>0.2</radius><length>3.0</length></cylinder></geometry>
+          <geometry><cylinder><radius>0.2</radius><length>2.1300</length></cylinder></geometry>
           <material><ambient>0.2 0.4 0.8 1</ambient><diffuse>0.2 0.4 0.8 1</diffuse></material>
         </visual>
       </link>
@@ -228,10 +228,10 @@
     <!-- Pillar 4 (cable 3 = mast 4) -->
     <model name="pillar_4">
       <static>true</static>
-      <pose>11.6463 13.5339 1.5 0 0 0</pose>
+      <pose>11.6463 13.5339 0.9200 0 0 0</pose>
       <link name="link">
         <visual name="visual">
-          <geometry><cylinder><radius>0.2</radius><length>3.0</length></cylinder></geometry>
+          <geometry><cylinder><radius>0.2</radius><length>1.8400</length></cylinder></geometry>
           <material><ambient>0.2 0.4 0.8 1</ambient><diffuse>0.2 0.4 0.8 1</diffuse></material>
         </visual>
       </link>
@@ -1847,7 +1847,7 @@
         <axial_stiffness>98100.0</axial_stiffness>
         <max_tension>5886.0</max_tension>
         <payload_drag>50.0</payload_drag>
-        <anchor_heights>3.0 3.0 3.0 3.0</anchor_heights>
+        <anchor_heights>2.4100 2.6500 2.1300 1.8400</anchor_heights>
         <gravity>9.80665</gravity>
               <slack_transition_strain>0.0001</slack_transition_strain>
               <!-- Elastic band between rope end and payload. Injected from

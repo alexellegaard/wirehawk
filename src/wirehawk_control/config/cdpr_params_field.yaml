@@ -15,9 +15,9 @@
 #   mast 4 (tail) = (10.9113,  13.5478)
 cdpr_node:
   ros__parameters:
-    anchors: [6.8610, -11.2230, 3.0000, -9.9419, -11.2230, 3.0000, -8.5653, 8.9122, 3.0000, 11.6463, 13.5339, 3.0000]
+    anchors: [6.8610, -11.2230, 2.4100, -9.9419, -11.2230, 2.6500, -8.5653, 8.9122, 2.1300, 11.6463, 13.5339, 1.8400]
     start_position: [1.0966, -1.1147, 1.2000]
-    workspace_min: [-8.9419, -10.2230, -2.5000]   # TEMP: z lowered below the slack hang so the FK can latch; restore 0.3 once the TCP is raised
+    workspace_min: [-8.9419, -10.2230, 0.3000]   # TEMP: z lowered below the slack hang so the FK can latch; restore 0.3 once the TCP is raised
     workspace_max: [10.6463, 12.5339, 2.7000]
     max_linear_speed: 0.2
     max_linear_accel: 0.2
@@ -31,7 +31,7 @@ cdpr_node:
     tcp_attachment_length: 0.0   # [m] elastic bands REMOVED for the 1.0 kg test (bands can't hold the mass).
                                  # Bridge reports anchor->TCP directly, so no offset is added.
     fk_gain: 0.5
-    slack_threshold: 0.10          # [m] FK compression gate: reject a pose requiring any cable below -this
+    slack_threshold: 0.02          # [m] FK consistency gate: |residual| norm below this = all taut
     cable_correction_gain: 0.3     # [1/s] tension-maintenance gain (time constant ~3 s)
     cable_correction_clip: 2.0     # [m] anti-windup bound on the integrated cable correction
 

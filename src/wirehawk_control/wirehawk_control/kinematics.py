@@ -168,75 +168,93 @@ class CDPRKinematics:
             r[excl] = lengths[excl] - float(np.linalg.norm(self.anchors[excl] - P))
         return r
 
-    def forward_kinematics(self, lengths, P_prev, P_prev2, slack_threshold=0.10):
-        """Single FK: select the best pose among all taut-count hypotheses by
-        proximity to a temporal prior.
+    def forward_kinematics(self, lengths, P_prev, P_prev2, slack_threshold=0.02):
+        """Single FK: detect the taut-cable set and reconstruct the pose.
 
-        The prior is a linear one-tick extrapolation of the last two estimates,
-        P_pred = P_prev + (P_prev - P_prev2). Every candidate pose is generated
-        (4-cable LS, four 3-cable fits, six 2-cable equilibria, four 1-cable
-        hang-downs), seeded from P_pred, and the one CLOSEST to P_pred wins.
-        Near-ties (within 1 mm) prefer the higher-taut (fuller) model.
-
-        The prediction discriminates which cable(s) are slack — the correct
-        hypothesis triangulates near it, a slack-contaminated one is dragged
-        away. A residual threshold is still needed, but only as a physical
-        validity gate: a hanging payload can never have a cable in COMPRESSION
-        (residual below -threshold), so any candidate that requires one is
-        rejected. This rejects the spurious low-order hypotheses (a 2-cable
-        equilibrium that happens to sit near a bad prior but over-stretches a
-        third cable) that the prediction alone would wrongly pick.
-
-        Returns (P, converged, n_taut, taut_mask) — taut_mask is a bool array
-        naming which cables the winning hypothesis treats as taut.
+        Fast path:
+          1. 4-cable least squares. If the four lengths are mutually consistent
+             (residual norm <= slack_threshold) all four cables are taut.
+          2. Otherwise one cable is slack. A loose cable's excess length shows up
+             as a characteristic residual *pattern* of the 4-cable LS — column k
+             of the residual Jacobian — so solve `S @ delta = r` for the per-cable
+             slack vector, take argmax(delta) as the loose cable, and
+             re-triangulate from the other three.
+        Fallback (2+ cables slack): 2-cable static equilibria and 1-cable
+        hang-downs, selected by proximity to the temporal prior with a
+        compression gate.
         """
         lengths = np.asarray(lengths, dtype=float)
         P_prev = np.asarray(P_prev, dtype=float)
         P_prev2 = np.asarray(P_prev2, dtype=float)
         n = self.num_cables
 
-        # Temporal prior: damped one-tick extrapolation (dt cancels). alpha < 1
-        # smooths the prior so a noisy velocity estimate during the settling
-        # transient doesn't make the FK bounce between hypotheses.
+        # Temporal prior is only a SEED here (not the selection criterion), so it
+        # cannot self-reinforce a wrong "all taut" state the way the old
+        # proximity-to-prior selection did.
         P_pred = P_prev + 0.5 * (P_prev - P_prev2)
 
-        # Candidates ordered 4 -> 3 -> 2 -> 1 taut, so a near-tie prefers the
-        # fullest (most-taut) model. Each carries a taut-mask naming WHICH cables
-        # its hypothesis treats as taut (the complement are slack).
-        cands = [(self.trilateration(lengths, P_pred), n, np.ones(n, dtype=bool))]
-        for excl in range(n):
-            keep = [i for i in range(n) if i != excl]
-            mask = np.ones(n, dtype=bool)
-            mask[excl] = False
-            cands.append((self.trilateration(lengths[keep], P_pred, idx=keep), n - 1, mask))
+        # 1. 4-cable LS — consistent lengths => all taut.
+        P4 = self.trilateration(lengths, P_pred)
+        r4 = lengths - np.linalg.norm(self.anchors - P4, axis=1)
+        if float(np.linalg.norm(r4)) <= slack_threshold:
+            return P4, True, n, np.ones(n, dtype=bool)
+
+        # 2. Single slack: solve for the per-cable slack vector.
+        S = self._slack_jacobian(lengths, P_pred)
+        try:
+            delta = np.linalg.solve(S, r4)
+        except np.linalg.LinAlgError:
+            delta = np.zeros(n)
+        k = int(np.argmax(delta))
+        keep = [i for i in range(n) if i != k]
+        P3 = self.trilateration(lengths[keep], P_pred, idx=keep)
+        mask = np.ones(n, dtype=bool)
+        mask[k] = False
+        r3 = lengths - np.linalg.norm(self.anchors - P3, axis=1)
+        if float(np.linalg.norm(r3[mask])) <= slack_threshold:
+            return P3, True, n - 1, mask
+
+        # 3. Fallback: 2-cable equilibria + 1-cable hang-downs (2+ cables slack).
+        cands = []
         for i in range(n):
             for j in range(i + 1, n):
                 P = self.two_cable_equilibrium(i, j, lengths)
                 if P is not None:
-                    mask = np.zeros(n, dtype=bool)
-                    mask[i] = mask[j] = True
-                    cands.append((P, 2, mask))
+                    m = np.zeros(n, dtype=bool)
+                    m[i] = m[j] = True
+                    cands.append((P, 2, m))
         for i in range(n):
             P = self.anchors[i].copy()
             P[2] -= float(lengths[i])
-            mask = np.zeros(n, dtype=bool)
-            mask[i] = True
-            cands.append((P, 1, mask))
-
-        best_P = None
-        best_d = np.inf
-        best_n = -1
-        best_mask = np.zeros(n, dtype=bool)
-        for P, n_taut, mask in cands:
+            m = np.zeros(n, dtype=bool)
+            m[i] = True
+            cands.append((P, 1, m))
+        best_P, best_d, best_n, best_mask = None, np.inf, -1, np.zeros(n, dtype=bool)
+        for P, n_taut, m in cands:
             r = lengths - np.linalg.norm(self.anchors - P, axis=1)
             if np.min(r) < -slack_threshold:
                 continue  # a cable would be in compression -> physically impossible
             d = float(np.linalg.norm(P - P_pred))
             if d < best_d - 1e-3 or (d <= best_d + 1e-3 and n_taut > best_n):
-                best_P, best_d, best_n, best_mask = P, d, n_taut, mask
-
+                best_P, best_d, best_n, best_mask = P, d, n_taut, m
         if best_P is None:
-            # No physically valid candidate -> lengths are inconsistent garbage.
             return P_pred.copy(), False, 0, np.zeros(n, dtype=bool)
-
         return best_P, True, best_n, best_mask
+
+    def _slack_jacobian(self, lengths, P_seed, eps=1e-3):
+        """Residual Jacobian of the 4-cable LS: S[:, k] = d(residual)/d(L_k).
+
+        Column k is the residual pattern a unit excess length on cable k produces.
+        Finite difference (eps = 1 mm) around P_seed.
+        """
+        n = self.num_cables
+        lengths = np.asarray(lengths, dtype=float)
+        P4 = self.trilateration(lengths, P_seed)
+        r0 = lengths - np.linalg.norm(self.anchors - P4, axis=1)
+        S = np.zeros((n, n))
+        for k in range(n):
+            Lp = lengths.copy()
+            Lp[k] += eps
+            Pk = self.trilateration(Lp, P_seed)
+            S[:, k] = ((Lp - np.linalg.norm(self.anchors - Pk, axis=1)) - r0) / eps
+        return S

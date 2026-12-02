@@ -22,7 +22,7 @@ from .kinematics import CDPRKinematics
 class CDPRController:
     def __init__(self, anchors, start_pos, ws_min, ws_max, max_speed, max_accel, max_decel,
                  EA, mass, fk_gain, max_cable_speed, max_cable_accel,
-                 slack_threshold=0.10, cable_correction_gain=0.3, cable_correction_clip=2.0):
+                 slack_threshold=0.02, cable_correction_gain=0.3, cable_correction_clip=2.0):
         self.kinematics = CDPRKinematics(np.asarray(anchors, dtype=float))
         self.start_pos = np.asarray(start_pos, dtype=float)
         self.ws_min = np.asarray(ws_min, dtype=float)
@@ -37,7 +37,7 @@ class CDPRController:
         self.fk_gain = float(fk_gain)
         self.max_cable_speed = float(max_cable_speed)   # m/s (free span)
         self.max_cable_accel = float(max_cable_accel)   # m/s^2
-        self.slack_threshold = float(slack_threshold)           # m: compression gate (no cable may read below -this)
+        self.slack_threshold = float(slack_threshold)           # m: FK consistency threshold (residual norm)
         self.cable_correction_gain = float(cable_correction_gain)  # 1/s: tension-maintenance gain
         self.cable_correction_clip = float(cable_correction_clip)  # m: anti-windup bound
 
