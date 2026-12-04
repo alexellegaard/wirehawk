@@ -295,6 +295,25 @@ int main(int argc, char *argv[])
 
     printf("RESULT %d %d %d %d %d %d\n", slaveA, (int)rawA, slaveB, (int)rawB, (int)torA, (int)torB);
 
+    /* HOLD: keep the drives enabled and holding the taut position, so the cable
+     * stays taut for inspection, until Ctrl+C releases and exits. */
+    printf("taut — holding position. Press Ctrl+C to release and exit.\n");
+    while (running)
+    {
+        next.tv_nsec += CYCLE_NS + toff;
+        if (next.tv_nsec >= 1000000000) { next.tv_nsec -= 1000000000; next.tv_sec++; }
+        clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
+        int wkc = ecx_receive_processdata(&ctx, EC_TIMEOUTRET);
+        if (wkc > 0) ec_sync(ctx.DCtime, CYCLE_NS, &toff);
+
+        for (int m = 0; m < n; m++)
+        {
+            if (!drive_ready(m, &enabled[m], &start_pos[m])) continue;
+            rx[m]->control_word = 0x000F;   /* keep enabled; target holds at the taut position */
+        }
+        ecx_send_processdata(&ctx);
+    }
+
     disable_all(n);
     shutdown();
     return 0;

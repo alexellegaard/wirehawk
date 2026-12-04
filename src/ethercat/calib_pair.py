@@ -17,6 +17,7 @@ import argparse
 import json
 import math
 import os
+import signal
 import subprocess
 import sys
 
@@ -126,7 +127,14 @@ def main():
     cmd = [args.a6_calib, args.ifname, str(a), str(b),
            str(args.torque), str(args.speed), str(pull), str(windin_dir)]
     print("running:", " ".join(cmd))
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    # Let a6_calib own Ctrl+C: ignore SIGINT here while it runs, so the key goes
+    # to a6_calib alone (it releases the hold and exits cleanly) instead of
+    # killing this wrapper and SIGKILLing the tool mid-shutdown.
+    prev_sigint = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+    finally:
+        signal.signal(signal.SIGINT, prev_sigint)
     print(proc.stdout, end="")
     if proc.stderr.strip():
         print(proc.stderr, end="", file=sys.stderr)
