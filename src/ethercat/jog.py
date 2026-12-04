@@ -25,6 +25,9 @@ try:
 except ImportError:
     yaml = None
 
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+WIREHAWK_ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))  # ~/wirehawk, resolves correctly even as root
+
 
 def _circ(spec, layer):
     d = spec["core_d_m"] + (2 * layer - 1) * spec["rope_d_m"]
@@ -87,7 +90,7 @@ def load_spec(yaml_path):
 
 def read_raw(encoder_tool, ifname, motor):
     """Run a6_encoder and return motor's 0x6064 raw position."""
-    proc = subprocess.run(["sudo", encoder_tool, ifname], capture_output=True, text=True)
+    proc = subprocess.run([encoder_tool, ifname], capture_output=True, text=True)
     positions = re.findall(r"pos\s+0x6064\s*=\s*(-?\d+)\s+counts", proc.stdout)
     if len(positions) < motor:
         sys.exit(f"couldn't read position of motor {motor} from a6_encoder output:\n{proc.stdout}")
@@ -103,18 +106,19 @@ def main():
     g.add_argument("--counts", type=int, help="raw encoder counts to move")
     ap.add_argument("--speed", type=int, default=500, help="jog rate [counts/cycle], default 500")
     ap.add_argument("--ifname", default="eth0")
-    ap.add_argument("--yaml", default=os.path.expanduser(
-        "~/wirehawk/src/wirehawk_ethercat_bridge/config/ethercat_bridge.yaml"))
-    ap.add_argument("--a6-jog", default=os.path.expanduser("~/wirehawk/src/ethercat/a6_jog"))
-    ap.add_argument("--a6-encoder", default=os.path.expanduser("~/wirehawk/src/ethercat/a6_encoder"))
+    ap.add_argument("--yaml", default=os.path.join(
+        WIREHAWK_ROOT, "src/wirehawk_ethercat_bridge/config/ethercat_bridge.yaml"))
+    ap.add_argument("--a6-jog", default=os.path.join(SCRIPT_DIR, "a6_jog"))
+    ap.add_argument("--a6-encoder", default=os.path.join(SCRIPT_DIR, "a6_encoder"))
     args = ap.parse_args()
+
+    if os.geteuid() != 0:
+        sys.exit(f"run this with sudo (the EtherCAT tool needs root):  sudo python3 jog.py --motor {args.motor} --dir {args.dir} ...")
 
     if not 1 <= args.motor <= 4:
         sys.exit("--motor must be 1..4")
     dir_val = 1 if args.dir == "out" else -1  # +1 extend (raw up), -1 retract (raw down)
     label = "extend" if args.dir == "out" else "retract"
-
-    subprocess.run(["sudo", "-v"], check=False)  # cache credential in the terminal
 
     if args.counts is not None:
         amount = args.counts
@@ -130,7 +134,7 @@ def main():
         print(f"{label} motor {args.motor} by {args.meters:.3f} m "
               f"(free-span {L:.3f} -> {target_L:.3f} m, {amount} counts, speed {args.speed})")
 
-    cmd = ["sudo", args.a6_jog, args.ifname, str(args.motor), str(dir_val), str(amount), str(args.speed)]
+    cmd = [args.a6_jog, args.ifname, str(args.motor), str(dir_val), str(amount), str(args.speed)]
     print("running:", " ".join(cmd))
     proc = subprocess.run(cmd, capture_output=True, text=True)
     print(proc.stdout, end="")

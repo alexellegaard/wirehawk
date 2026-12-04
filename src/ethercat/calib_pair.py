@@ -25,6 +25,9 @@ try:
 except ImportError:
     yaml = None
 
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+WIREHAWK_ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))  # ~/wirehawk, resolves correctly even as root
+
 
 # ---- stdlib spool model (scalar functions mirror spool_model.py) ------------
 def _circ(spec, layer):
@@ -101,11 +104,14 @@ def main():
     ap.add_argument("--pull", type=int, default=0, help="which mast pulls (0 = lower mast number)")
     ap.add_argument("--flip", action="store_true", help="flip the wind-in direction (if the cable slackens instead of tensioning)")
     ap.add_argument("--ifname", default="eth0", help="EtherCAT interface")
-    ap.add_argument("--yaml", default=os.path.expanduser(
-        "~/wirehawk/src/wirehawk_ethercat_bridge/config/ethercat_bridge.yaml"))
-    ap.add_argument("--results", default=os.path.expanduser("~/wirehawk/src/ethercat/mast_calib_results.json"))
-    ap.add_argument("--a6-calib", default=os.path.expanduser("~/wirehawk/src/ethercat/a6_calib"))
+    ap.add_argument("--yaml", default=os.path.join(
+        WIREHAWK_ROOT, "src/wirehawk_ethercat_bridge/config/ethercat_bridge.yaml"))
+    ap.add_argument("--results", default=os.path.join(SCRIPT_DIR, "mast_calib_results.json"))
+    ap.add_argument("--a6-calib", default=os.path.join(SCRIPT_DIR, "a6_calib"))
     args = ap.parse_args()
+
+    if os.geteuid() != 0:
+        sys.exit(f"run this with sudo (the EtherCAT tool needs root):  sudo python3 calib_pair.py --pair {args.pair}")
 
     a, b = PAIRS[args.pair]
     pull = args.pull if args.pull else min(a, b)
@@ -117,10 +123,7 @@ def main():
     print(f"Pair {args.pair}: tie mast {a} and mast {b} rope ends together, then pull mast {pull} "
           f"until |torque|>={args.torque}.")
 
-    # cache the sudo credential in the terminal (subprocess would swallow the prompt)
-    subprocess.run(["sudo", "-v"], check=False)
-
-    cmd = ["sudo", args.a6_calib, args.ifname, str(a), str(b),
+    cmd = [args.a6_calib, args.ifname, str(a), str(b),
            str(args.torque), str(args.speed), str(pull), str(windin_dir)]
     print("running:", " ".join(cmd))
     proc = subprocess.run(cmd, capture_output=True, text=True)
