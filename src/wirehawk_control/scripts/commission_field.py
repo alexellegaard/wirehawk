@@ -32,10 +32,10 @@ WORLD = "field"                  # output: cdpr_params_<WORLD>.yaml
 PULLEY_Z = [2.41, 2.65, 2.13, 1.84]
 ANCHORS_XY = [                   # from mast_position.py, SLAVE (daisy-chain) order a0..a3:
                                  # mast1 -> mast2 -> mast3 -> mast4 (clockwise). +x = right (field view).
-    (6.8610,  -11.2230),         # a0 = mast 1
-    (-9.9419, -11.2230),         # a1 = mast 2
-    (-8.5653,  8.9122),          # a2 = mast 3
-    (11.6463,  13.5339),         # a3 = mast 4
+    (6.7783,  -11.3079),         # a0 = mast 1
+    (-10.7338, -11.3079),        # a1 = mast 2
+    (-7.0608,  8.6317),          # a2 = mast 3
+    (11.0163,  13.9840),         # a3 = mast 4
 ]
 
 # --- TCP home: fill ONE, or neither (then the existing start_position is kept) ---
