@@ -47,10 +47,10 @@ ethercat_bridge:
     max_following_error: 1000000 # counts (~0.48 m): watchdog. If a drive's actual position strays this far from its
                                  # commanded target, the bridge disables ALL motors and latches until restart.
                                  # 0 = disabled.
-    max_torque: 250              # torque watchdog (0.1% rated: 1000 = 100% rated). If any drive's |0x6077| exceeds
+    max_torque: 450              # torque watchdog (0.1% rated: 1000 = 100% rated). If any drive's |0x6077| exceeds
                                  # this, disable ALL motors + latch until restart. 0 = disabled.
                                  # TUNE: above the taut (mass-suspended) torque but below the spool's safe limit.
     pre_tension_torque: 100      # absolute |0x6077| torque (0.1% rated) that marks a cable taut. 0 = skip pre-tension.
                                  # TUNE: the taut (mass-suspended) torque — 35 left cables barely taut.
-    pre_tension_step: 500        # counts/cycle wound in during pre-tension = wind-in VELOCITY of
-                                 # pre_tension_step/dt (~125k counts/s ~ 0.06 m/s), ramped up accel-limited. 0 = skip pre-tension.
+    pre_tension_step: 100        # counts/cycle wound in during pre-tension = wind-in VELOCITY of
+                                 # pre_tension_step/dt (~25k counts/s ~ 0.012 m/s), ramped up accel-limited. 0 = skip pre-tension.
