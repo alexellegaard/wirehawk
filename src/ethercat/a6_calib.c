@@ -163,6 +163,7 @@ int main(int argc, char *argv[])
     if (slaveA < 1 || slaveB < 1) { printf("slave indices are 1-based\n"); return 1; }
 
     signal(SIGINT, sighandler);
+    setvbuf(stdout, NULL, _IONBF, 0);   /* flush every printf immediately so the RESULT shows before the hold */
     if (mlockall(MCL_CURRENT | MCL_FUTURE) == -1) perror("mlockall (continuing)");
     cpu_set_t cpuset; CPU_ZERO(&cpuset); CPU_SET(RT_CPU, &cpuset);
     if (sched_setaffinity(0, sizeof(cpuset), &cpuset) == -1) perror("sched_setaffinity (continuing)");

@@ -130,17 +130,23 @@ def main():
     # Let a6_calib own Ctrl+C: ignore SIGINT here while it runs, so the key goes
     # to a6_calib alone (it releases the hold and exits cleanly) instead of
     # killing this wrapper and SIGKILLing the tool mid-shutdown.
+    # Stream its output line-by-line so the RESULT appears the moment the torque
+    # limit is hit (while the tool then holds), not only after it exits.
     prev_sigint = signal.signal(signal.SIGINT, signal.SIG_IGN)
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True)
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        output = []
+        assert proc.stdout is not None   # stdout=PIPE guarantees this
+        for ln in proc.stdout:
+            print(ln, end="", flush=True)
+            output.append(ln)
+        proc.wait()
     finally:
         signal.signal(signal.SIGINT, prev_sigint)
-    print(proc.stdout, end="")
-    if proc.stderr.strip():
-        print(proc.stderr, end="", file=sys.stderr)
+    out = "".join(output)
 
     line = None
-    for ln in proc.stdout.splitlines():
+    for ln in out.splitlines():
         if ln.startswith("RESULT "):
             line = ln
     if line is None:
