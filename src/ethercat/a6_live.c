@@ -167,10 +167,13 @@ int main(int argc, char *argv[])
 {
     if (argc < 2)
     {
-        printf("Usage: sudo ./a6_live <ifname>\n");
+        printf("Usage: sudo ./a6_live <ifname> [accel]\n");
+        printf("  accel = velocity ramp [counts/cycle^2], default 150 (lower = smoother stop, more travel)\n");
         return 1;
     }
     const char *ifname = argv[1];
+    int accel = (argc >= 3) ? atoi(argv[2]) : 150;
+    if (accel <= 0) accel = 150;
 
     signal(SIGINT, sighandler);
     if (mlockall(MCL_CURRENT | MCL_FUTURE) == -1) perror("mlockall (continuing)");
@@ -246,6 +249,7 @@ int main(int argc, char *argv[])
     int      active[MAX_MOTORS] = {0};
     uint32_t seen[MAX_MOTORS] = {0};
     uint32_t last_seen[MAX_MOTORS] = {0};
+    int      vel[MAX_MOTORS] = {0};   /* current velocity [counts/cycle], accel-limited */
     int      dir = 1;        /* +1 extend, -1 retract */
     int      speed_level = 1;
     uint32_t cycle = 0;
@@ -311,10 +315,18 @@ int main(int argc, char *argv[])
         for (int m = 0; m < n; m++)
         {
             if (!drive_ready(m, &enabled[m], &start_pos[m])) continue;
-            if (active[m])
-                rx[m]->target_position += step;
-            else
-                rx[m]->target_position = tx[m]->position_actual;
+            /* velocity profile: ramp toward the target velocity (dir*speed while the
+             * key is held, 0 once released) at a bounded acceleration, so start,
+             * stop and direction change are smooth instead of a velocity step. */
+            int target_vel = active[m] ? step : 0;
+            int dv = target_vel - vel[m];
+            if (dv > accel) dv = accel;
+            if (dv < -accel) dv = -accel;
+            vel[m] += dv;
+            if (vel[m] != 0)
+                rx[m]->target_position += vel[m];
+            /* else: hold the target in place (don't re-pin to actual) so the drive
+             * settles at the commanded point without a reverse kick */
             rx[m]->control_word = 0x000F;
         }
         ecx_send_processdata(&ctx);

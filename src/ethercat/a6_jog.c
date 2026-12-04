@@ -141,9 +141,10 @@ int main(int argc, char *argv[])
 {
     if (argc < 5)
     {
-        printf("Usage: sudo ./a6_jog <ifname> <motor> <dir> <amount> [speed]\n");
+        printf("Usage: sudo ./a6_jog <ifname> <motor> <dir> <amount> [speed] [accel]\n");
         printf("  motor  1..4 (slave = mast#)   dir  -1=retract +1=extend\n");
         printf("  amount counts (>0), or 0 = continuous jog until Ctrl+C\n");
+        printf("  accel  = velocity ramp [counts/cycle^2], default 150\n");
         return 1;
     }
     const char *ifname = argv[1];
@@ -151,10 +152,12 @@ int main(int argc, char *argv[])
     int dir    = atoi(argv[3]);
     int amount = atoi(argv[4]);
     int speed  = (argc >= 6) ? atoi(argv[5]) : 500;
+    int accel  = (argc >= 7) ? atoi(argv[6]) : 150;
     if (dir != 1 && dir != -1) { printf("dir must be +1 (extend) or -1 (retract)\n"); return 1; }
     if (motor < 1) { printf("motor is 1-based\n"); return 1; }
     if (amount < 0) { printf("amount must be >= 0\n"); return 1; }
     if (speed <= 0) speed = 500;
+    if (accel <= 0) accel = 150;
 
     signal(SIGINT, sighandler);
     if (mlockall(MCL_CURRENT | MCL_FUTURE) == -1) perror("mlockall (continuing)");
@@ -232,8 +235,11 @@ int main(int argc, char *argv[])
     if (continuous) printf(" (continuous; Ctrl+C to stop)");
     printf(" ...\n");
 
-    int done = 0;
-    while (running && !done)
+    int vel = 0;          /* current velocity [counts/cycle], accel-limited */
+    int stopping = 0;     /* 1 once a stop has been requested (Ctrl+C or goal reached) */
+    int stopped = 0;      /* 1 once vel reached 0 after a stop request */
+
+    while (!stopped)
     {
         next.tv_nsec += CYCLE_NS + toff;
         if (next.tv_nsec >= 1000000000) { next.tv_nsec -= 1000000000; next.tv_sec++; }
@@ -247,13 +253,34 @@ int main(int argc, char *argv[])
             if (m == motor_m)
             {
                 if (continuous)
-                    rx[m]->target_position += dir * speed;
+                {
+                    if (!running) stopping = 1;          /* Ctrl+C -> begin decel */
+                    if (stopping)
+                        vel = (vel > accel) ? vel - accel : 0;
+                    else
+                        vel = (vel + accel < speed) ? vel + accel : speed;  /* accel-limited ramp up */
+                    rx[m]->target_position += dir * vel;
+                    if (stopping && vel == 0) stopped = 1;
+                }
                 else
                 {
-                    int32_t nxt = rx[m]->target_position + dir * speed;
-                    if ((dir > 0 && nxt >= goal) || (dir < 0 && nxt <= goal))
-                    { nxt = goal; done = 1; }
-                    rx[m]->target_position = nxt;
+                    /* trapezoidal: accel -> cruise -> decel, stop exactly at goal */
+                    int rem = dir * (goal - rx[m]->target_position);
+                    if (rem <= 0)
+                    {
+                        rx[m]->target_position = goal;
+                        vel = 0;
+                        stopped = 1;
+                    }
+                    else
+                    {
+                        int stop_d = (vel * vel) / (2 * accel);
+                        if (rem <= stop_d)
+                            vel = (vel > accel) ? vel - accel : 0;
+                        else
+                            vel = (vel + accel < speed) ? vel + accel : speed;
+                        rx[m]->target_position += dir * vel;
+                    }
                 }
             }
             else
