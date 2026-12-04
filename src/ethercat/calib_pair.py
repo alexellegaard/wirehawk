@@ -100,7 +100,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--pair", required=True, choices=sorted(PAIRS), help="mast pair, e.g. 1-2")
     ap.add_argument("--torque", type=int, default=100, help="|torque_actual| threshold (0.1%% rated; 1000=100%%)")
-    ap.add_argument("--speed", type=int, default=500, help="wind-in step [counts/cycle] (pre-tension default 500)")
+    ap.add_argument("--speed", type=int, default=100, help="wind-in step [counts/cycle] (pre-tension default 100)")
     ap.add_argument("--pull", type=int, default=0, help="which mast pulls (0 = lower mast number)")
     ap.add_argument("--flip", action="store_true", help="flip the wind-in direction (if the cable slackens instead of tensioning)")
     ap.add_argument("--ifname", default="eth0", help="EtherCAT interface")

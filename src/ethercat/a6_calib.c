@@ -37,6 +37,7 @@
 #define ENCODER_RES   131072L
 #define RT_CPU        3
 #define MAX_MOTORS    4
+#define MAX_ACCEL     50000.0    /* wind-in ramp [counts/s^2] = 0.38 rev/s^2, same as bridge max_accel */
 
 typedef struct __attribute__((packed))
 {
@@ -234,6 +235,8 @@ int main(int argc, char *argv[])
     int pull_m = pull - 1;
     long steps = 0;
     int done = 0, hit = 0;
+    double vel = 0.0;   /* wind-in velocity [counts/s], accel-limited like the bridge pre-tension */
+    double dt  = (double)CYCLE_NS / 1e9;   /* 0.004 s */
     printf("pulling slave %d (windin_dir=%d) until |torque|>=%d ...\n", pull, windin_dir, torque);
     while (running && !done && steps < max_steps)
     {
@@ -247,7 +250,19 @@ int main(int argc, char *argv[])
         {
             if (!drive_ready(m, &enabled[m], &start_pos[m])) continue;
             if (m == pull_m)
-                rx[m]->target_position += windin_dir * speed;   /* wind in */
+            {
+                /* Ramp the wind-in VELOCITY up to speed/dt, bounded by MAX_ACCEL.
+                 * Stepping the target directly bounces the drive on the slack
+                 * cable; the transient torque trips the threshold before the
+                 * cable is actually taut (same fix as the bridge pre-tension). */
+                double wind_vel = windin_dir * ((double)speed / dt);
+                double amax = MAX_ACCEL * dt;
+                double dv = wind_vel - vel;
+                if (dv >  amax) dv =  amax;
+                if (dv < -amax) dv = -amax;
+                vel += dv;
+                rx[m]->target_position += (int32_t)llround(vel * dt);
+            }
             else
                 rx[m]->target_position = tx[m]->position_actual; /* hold */
             rx[m]->control_word = 0x000F;
