@@ -13,6 +13,7 @@ Run (ROS2 Jazzy + workspace sourced, GUI venv):
 Then open http://localhost:8080 — or http://<laptop-ip>:8080 from a phone on
 the same network while you're at the mast.
 """
+import queue
 import threading
 import time
 from dataclasses import dataclass, field
@@ -20,8 +21,9 @@ from dataclasses import dataclass, field
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import PoseStamped
-from std_msgs.msg import Float64MultiArray
+from std_msgs.msg import Float64MultiArray, UInt8
 from wirehawk_msgs.msg import MotorState
+from wirehawk_msgs.srv import SetControllerState
 
 from nicegui import ui
 
@@ -39,9 +41,11 @@ class S:
     err: list = field(default_factory=lambda: [0.0, 0.0, 0.0])
     n_motor: int = 0
     n_diag: int = 0
+    controller_state: int = 0   # 0=STOPPED, 1=TENSIONED, 2=ACTIVE (from /cdpr_node/state)
 
 
 state = S()
+state_requests = queue.Queue()   # UI -> ROS thread: requested run-state (int)
 
 
 class Monitor(Node):
@@ -52,6 +56,25 @@ class Monitor(Node):
         self.create_subscription(MotorState, 'state/motors', self.on_motor, 10)
         self.create_subscription(PoseStamped, '/cdpr/current_pose', self.on_pose, 10)
         self.create_subscription(Float64MultiArray, '/cdpr/diagnostic', self.on_diag, 10)
+        self.create_subscription(UInt8, '/cdpr_node/state', self.on_state, 10)
+        self.state_client = self.create_client(SetControllerState, '/cdpr_node/set_state')
+        self.create_timer(0.1, self.process_state_requests)
+
+    def on_state(self, msg: UInt8):
+        state.controller_state = msg.data
+
+    def process_state_requests(self):
+        while not state_requests.empty():
+            try:
+                wanted = state_requests.get_nowait()
+            except queue.Empty:
+                break
+            if not self.state_client.wait_for_service(timeout_sec=0.5):
+                self.get_logger().warn('set_state service not available')
+                continue
+            req = SetControllerState.Request()
+            req.state = wanted
+            self.state_client.call_async(req)
 
     def on_motor(self, m: MotorState):
         state.free_span = list(m.position)
@@ -94,6 +117,14 @@ def index():
             cnt = ui.label('')
 
     with ui.card().classes('w-full'):
+        ui.label('Controller state').classes('text-lg font-semibold')
+        with ui.row().classes('items-center gap-3'):
+            state_badge = ui.badge('STOPPED', color='red')
+            ui.button('STOPPED', on_click=lambda: state_requests.put(0), color='red')
+            ui.button('TENSIONED', on_click=lambda: state_requests.put(1), color='amber')
+            ui.button('ACTIVE', on_click=lambda: state_requests.put(2), color='green')
+
+    with ui.card().classes('w-full'):
         ui.label('Free-span (m)').classes('text-lg font-semibold')
         fs_plot = ui.line_plot(n=NUM, limit=300, figsize=(10, 3))
         with ui.row().classes('gap-6'):
@@ -121,6 +152,10 @@ def index():
         fk_badge.text = 'FK: converged' if state.fk_ok else 'FK: UNCONVERGED'
         fk_badge.color = 'green' if state.fk_ok else 'red'
         cnt.text = f'motor msgs {state.n_motor} · diag msgs {state.n_diag}'
+        names = {0: 'STOPPED', 1: 'TENSIONED', 2: 'ACTIVE'}
+        colors = {0: 'red', 1: 'amber', 2: 'green'}
+        state_badge.text = names.get(state.controller_state, '?')
+        state_badge.color = colors.get(state.controller_state, 'grey')
         for i in range(NUM):
             fs_lbl[i].text = f'c{i + 1} {state.free_span[i]:.3f}'
             tq_lbl[i].text = f'c{i + 1} {state.torque[i]:.0f}'
