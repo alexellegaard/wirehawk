@@ -2,7 +2,7 @@
 import unittest
 import numpy as np
 
-from wirehawk_control.controller import CDPRController
+from wirehawk_control.controller import CDPRController, ControllerState
 
 
 def make_controller():
@@ -10,13 +10,15 @@ def make_controller():
     anchors = np.array([
         [10.0, 10.0, 3.0], [10.0, -10.0, 3.0],
         [-10.0, -10.0, 3.0], [-10.0, 10.0, 3.0]])
-    return CDPRController(
+    c = CDPRController(
         anchors=anchors,
         start_pos=[0.0, 0.0, 1.5],
         ws_min=[-7.0, -7.0, 0.3], ws_max=[7.0, 7.0, 2.7],
         max_speed=1.0, max_accel=0.5, max_decel=0.5,
         EA=98100.0, mass=3.0, fk_gain=0.5,
         max_cable_speed=6.0, max_cable_accel=4.0)
+    c.set_state(ControllerState.ACTIVE)  # tests drive the controller
+    return c
 
 
 class TestController(unittest.TestCase):
@@ -75,6 +77,32 @@ class TestController(unittest.TestCase):
         # FK then sags ~6 cm under the 3 kg mass, so allow that.
         self.assertLess(np.linalg.norm(c.target_pos - c.P_est), 0.1)
         self.assertLess(np.linalg.norm(c.P_est - actual), 0.2)
+
+
+    def test_stopped_holds_position(self):
+        c = make_controller()
+        c.set_state(ControllerState.STOPPED)
+        dt = 1.0 / 50.0
+        for _ in range(5):
+            c.step(dt, c.command_lengths)  # resume + converge
+        L_hold = c.command_lengths.copy()
+        # Velocity is refused in STOPPED, so even a direct drive must not move it.
+        c.set_target_velocity([0.5, 0.0, 0.0])
+        for _ in range(50):
+            c.step(dt, c.command_lengths)
+        np.testing.assert_allclose(c.command_lengths, L_hold,
+                                   err_msg="STOPPED must hold position, not move")
+
+    def test_state_transitions(self):
+        c = make_controller()
+        self.assertEqual(c.state, ControllerState.ACTIVE)
+        c.set_state(ControllerState.TENSIONED)
+        self.assertEqual(c.state, ControllerState.TENSIONED)
+        c.set_state(ControllerState.STOPPED)
+        self.assertEqual(c.state, ControllerState.STOPPED)
+        c.set_state(ControllerState.ACTIVE)
+        self.assertEqual(c.state, ControllerState.ACTIVE)
+        self.assertFalse(c.set_state(99))  # invalid state value
 
 
 if __name__ == '__main__':

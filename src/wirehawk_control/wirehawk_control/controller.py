@@ -15,8 +15,17 @@ FK is geometric (rigid cables); EA is used only for the elastic tension indicato
 from __future__ import annotations
 
 import numpy as np
+from enum import Enum
 
 from .kinematics import CDPRKinematics
+
+
+class ControllerState(Enum):
+    """Controller run-state (matches SetControllerState.srv uint8). Each state
+    adds exactly one controller, so STOPPED commands nothing."""
+    STOPPED = 0     # hold at measured pose; nothing runs (node publishes nothing)
+    TENSIONED = 1   # tension/slack controller only (position controller off)
+    ACTIVE = 2      # full control: /cmd_vel position + tension
 
 
 class CDPRController:
@@ -65,14 +74,38 @@ class CDPRController:
         # to the estimated pose.
         self.resumed = False
         self.target_latched = False
+        self.state = ControllerState.STOPPED   # start stopped: nothing until enabled
 
     def set_target_velocity(self, v) -> None:
-        """Task-space velocity command (from /cmd_vel)."""
+        """Task-space velocity command (from /cmd_vel). Refused unless ACTIVE."""
+        if self.state != ControllerState.ACTIVE:
+            return
         v = np.asarray(v, dtype=float)
         self.target_vel = np.clip(v, -self.max_speed, self.max_speed)
 
     def stop(self) -> None:
         self.target_vel = np.zeros(3, dtype=float)
+
+    def set_state(self, state: ControllerState) -> bool:
+        """Transition to a run-state; returns True on success (no-op if unchanged)."""
+        if state not in ControllerState:
+            return False
+        if state == self.state:
+            return True
+        if state == ControllerState.STOPPED:
+            self.target_vel = np.zeros(3, dtype=float)
+            self.filtered_vel = np.zeros(3, dtype=float)
+        elif state == ControllerState.TENSIONED:
+            # Freeze the position target at the actual pose (the tension controller
+            # then maintains cables at where the payload IS, not a stale target).
+            self.target_pos = self.P_est.copy()
+            self.target_vel = np.zeros(3, dtype=float)
+            self.filtered_vel = np.zeros(3, dtype=float)
+        elif state == ControllerState.ACTIVE:
+            # Resume from the actual pose (no jump) before accepting /cmd_vel.
+            self.target_pos = self.P_est.copy()
+        self.state = state
+        return True
 
     def step(self, dt: float, measured_lengths) -> np.ndarray:
         """Advance one control step; returns the commanded free-span lengths [m].
@@ -160,6 +193,14 @@ class CDPRController:
         # hangs from fewer cables and the FK loses observability).
         self.tensions = self.kinematics.cable_tensions(self.P_est, self.L_m, self.EA)
 
+        # STOPPED: command nothing. Hold the measured lengths (no corrections).
+        # The node discards this and publishes nothing, so the bridge keeps its
+        # last target and the motors stay put.
+        if self.state == ControllerState.STOPPED:
+            self.command_lengths = self.L_m.copy()
+            self.command_vel = np.zeros(self.kinematics.num_cables, dtype=float)
+            return self.command_lengths
+
         # Hold the winches whenever the FK is invalid (unphysical pose) — at
         # startup OR after the lengths drift post-latch. Without this, the
         # feedforward IK(target_pos) keeps driving the cables toward a phantom
@@ -178,26 +219,27 @@ class CDPRController:
             print(f"[wirehawk] target latched at P_est = "
                   f"({self.P_est[0]:.3f}, {self.P_est[1]:.3f}, {self.P_est[2]:.3f}) m", flush=True)
 
-        # 5. Position error (target vs FK estimate).
-        e = self.target_pos - self.P_est
-
-        # 6. Integral length feedback (compensates stretch / steady-state error).
-        u = self.kinematics.anchor_unit_vectors(self.P_est)
-        proj = u @ e
-        # Anti-windup: if a motor's command was rate-limited last step, its
-        # position error is a transient the drive is still catching up on — hold
-        # the integral. The ±0.5 m bound is a safety clamp. Convergence gate:
-        # under fast motion the FK may not converge, so the position error is a
-        # fallback-jump artifact — freeze the integral then.
-        freeze = not self.fk_converged
-        self.L_integral -= np.where(self.command_was_clamped | freeze, 0.0,
-                                    self.fk_gain * proj * dt)
-        # Null-space projection: 4 cables drive 3 DOF, so L_integral has a
-        # redundant-cable component that drifts uncorrected. Keep only the
-        # position-relevant part (least-squares projection onto u).
-        coeffs = np.linalg.lstsq(u, self.L_integral, rcond=None)[0]
-        self.L_integral = u @ coeffs
-        self.L_integral = np.clip(self.L_integral, -0.5, 0.5)
+        # 5-6. Position error + integral length feedback (position control) —
+        # ACTIVE only. In TENSIONED the position controller is off, so the
+        # integral must not integrate the frozen target error.
+        if self.state == ControllerState.ACTIVE:
+            e = self.target_pos - self.P_est
+            u = self.kinematics.anchor_unit_vectors(self.P_est)
+            proj = u @ e
+            # Anti-windup: if a motor's command was rate-limited last step, its
+            # position error is a transient the drive is still catching up on —
+            # hold the integral. The ±0.5 m bound is a safety clamp. Convergence
+            # gate: under fast motion the FK may not converge, so the position
+            # error is a fallback-jump artifact — freeze the integral then.
+            freeze = not self.fk_converged
+            self.L_integral -= np.where(self.command_was_clamped | freeze, 0.0,
+                                        self.fk_gain * proj * dt)
+            # Null-space projection: 4 cables drive 3 DOF, so L_integral has a
+            # redundant-cable component that drifts uncorrected. Keep only the
+            # position-relevant part (least-squares projection onto u).
+            coeffs = np.linalg.lstsq(u, self.L_integral, rcond=None)[0]
+            self.L_integral = u @ coeffs
+            self.L_integral = np.clip(self.L_integral, -0.5, 0.5)
 
         # 6b. Cable-correction controller (tension maintenance): pull slack
         # cables toward their ideal length for the estimated pose. e_rt < 0 on

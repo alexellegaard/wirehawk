@@ -1,0 +1,4 @@
+uint8 state          # requested run-state: 0=STOPPED, 1=TENSIONED, 2=ACTIVE
+---
+bool success         # true if the transition was accepted
+uint8 result_state   # the controller's run-state after the call

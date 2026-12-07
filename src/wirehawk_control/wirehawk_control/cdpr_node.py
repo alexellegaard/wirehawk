@@ -2,10 +2,11 @@ import numpy as np
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Twist, PoseStamped
-from std_msgs.msg import Float64MultiArray, UInt32
+from std_msgs.msg import Float64MultiArray, UInt32, UInt8
 from wirehawk_msgs.msg import MotorCommand, MotorState
+from wirehawk_msgs.srv import SetControllerState
 
-from wirehawk_control.controller import CDPRController
+from wirehawk_control.controller import CDPRController, ControllerState
 
 # MotorState schema version — must match wirehawk_ethercat_bridge bridge.hpp::
 # kSchemaVersion. Bump BOTH together whenever MotorState.msg changes. A mismatch
@@ -106,6 +107,11 @@ class CDPRNode(Node):
         self.pose_pub = self.create_publisher(PoseStamped, '/cdpr/current_pose', 10)
         self.diag_pub = self.create_publisher(Float64MultiArray, '/cdpr/diagnostic', 10)
 
+        # Run-state service (terminal + GUI call the same interface) and a state
+        # topic so the GUI can show the current state.
+        self.set_state_srv = self.create_service(SetControllerState, '~/set_state', self.set_state_cb)
+        self.state_pub = self.create_publisher(UInt8, '/cdpr_node/state', 10)
+
         self.timer = self.create_timer(self.dt, self.timer_callback)
         self.get_logger().info(
             f"CDPR Node (free-span interface): WS {self.controller.ws_min.tolist()} to "
@@ -113,9 +119,29 @@ class CDPRNode(Node):
             f"mass={self.controller.mass} kg, gain={self.controller.fk_gain} 1/s")
 
     def cmd_vel_cb(self, msg: Twist):
+        if self.controller.state != ControllerState.ACTIVE:
+            return  # position commands only apply in ACTIVE
         self.controller.set_target_velocity([
             msg.linear.x, msg.linear.y, msg.linear.z])
         self.last_cmd_time = self.get_clock().now()
+
+    def set_state_cb(self, request, response):
+        try:
+            target = ControllerState(request.state)
+        except ValueError:
+            self.get_logger().warn(f"set_state: invalid state value {request.state}")
+            response.success = False
+            response.result_state = self.controller.state.value
+            return response
+        ok = self.controller.set_state(target)
+        if ok and target == ControllerState.ACTIVE:
+            # Don't trip the stale-/cmd_vel watchdog on entry (it would zero the
+            # velocity for one tick before the first command arrives).
+            self.last_cmd_time = self.get_clock().now()
+        response.success = ok
+        response.result_state = self.controller.state.value
+        self.get_logger().info(f"set_state -> {self.controller.state.name}")
+        return response
 
     def schema_cb(self, msg):
         if msg.data != SCHEMA_VERSION and not self.schema_mismatch:
@@ -125,7 +151,7 @@ class CDPRNode(Node):
                 f"is stale — rebuild it (colcon build --packages-select "
                 f"wirehawk_msgs wirehawk_ethercat_bridge). REFUSING to command motion.")
             self.schema_mismatch = True
-            self.controller.stop()
+            self.controller.set_state(ControllerState.STOPPED)
         elif msg.data == SCHEMA_VERSION:
             self.schema_mismatch = False
 
@@ -139,7 +165,7 @@ class CDPRNode(Node):
             self.get_logger().warn(
                 f"negative free span {lengths.tolist()} ignored — "
                 f"bridge zero/mast_run mismatch; holding position")
-            self.controller.stop()
+            self.controller.set_state(ControllerState.STOPPED)
             self.measured_lengths = None
             self.feedback_invalid = True
             self.last_state_time = self.get_clock().now()
@@ -149,6 +175,7 @@ class CDPRNode(Node):
         self.last_state_time = self.get_clock().now()
 
     def timer_callback(self):
+        self.state_pub.publish(UInt8(data=self.controller.state.value))
         now = self.get_clock().now()
 
         # Schema mismatch: never command motion (the controller would be blind).
@@ -171,6 +198,11 @@ class CDPRNode(Node):
             self.controller.stop()
 
         lengths = self.controller.step(self.dt, self.measured_lengths)
+
+        # STOPPED: publish nothing — the bridge holds the last target and the
+        # motors stay put. (step() still ran so the FK keeps updating for the GUI.)
+        if self.controller.state == ControllerState.STOPPED:
+            return
 
         cmd = MotorCommand()
         cmd.header.stamp = now.to_msg()
