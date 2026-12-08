@@ -20,23 +20,24 @@ ethercat_bridge:
     pos_feedback_gain: 20.0      # 1/s: position drift correction on top of the interpolator's velocity
                                  # feedforward. Feedforward = d(cmd)/dt at the 100 Hz command rate; this
                                  # small term closes residual position drift without the sawtooth.
-    gear_ratio: 1.068            # CALIBRATION (NOT the mechanical ratio): the bridge's counts->length scale
-                                 # read ~6.8% high vs laser-measured cable lengths. Mechanical coupling is 1:1
-                                 # (direct drive); the scale is the drive's position scaling (electronic gear),
-                                 # so 1.068 = 140000/131072 corrects it. Verify the electronic-gear SDO to confirm.
+    gear_ratio: 1.058            # CALIBRATION: empirical fit to the 71-pt off-spool encoder test (2026-12-08).
+                                 # Fit jointly with spool_rope_d_m (the two are degenerate, ~0.19 gear per 0.1 mm rope).
+                                 # Prior 1.068 (=140000/131072, single laser cal) over-attributed the ~6.8% scale error
+                                 # to the gear; the rope also packs tighter (~1.9 mm effective). Verify electronic-gear SDO.
     mast_run: 3.0                # winch-drum -> top-pulley cable [m]. The fixed cable that is always out,
                                  # independent of the TCP. The bridge subtracts it, so it publishes the free
                                  # span (anchor/pulley -> TCP), never the total paid-out length.
     spool_total_m: 65.0          # cable inventory per winch [m]
     spool_core_d_m: 0.020        # drum core diameter [m]
-    spool_rope_d_m: 0.002        # cable diameter [m]
+    spool_rope_d_m: 0.0019       # effective winding pitch [m] — empirical fit 2026-12-08 (cable packs ~5% tighter
+                                 # than its 2.0 mm free diameter). Degenerate with gear_ratio.
     spool_turns_per_layer: 70    # turns per layer (ideal square packing)
     spool_max_layers: 9          # max winding layers
     # raw 0x6064 at "rope end at the pulley", in SLAVE order (0=mast1, 1=mast2,
     # 2=mast3, 3=mast4 — the CW daisy-chain). Logged once via log_zeros.py; only
     # changes if a spool is replaced or a drive is re-homed. Battery-backed
     # multi-turn encoder => survives power cycles.
-    zero_ticks: [-159866262, -72631542, -137708708, 13605204]
+    zero_ticks: [-160891351, -72606063, -137679889, 14414984]
 
     direction: [-1, -1, -1, -1]  # per-motor winding sign: +1 = normal (positive counts = cable winds IN),
                                  # -1 = reversed. Negates that motor's logical counts on both command and
