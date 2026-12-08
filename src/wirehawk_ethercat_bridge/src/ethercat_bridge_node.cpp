@@ -131,6 +131,7 @@ int main(int argc, char** argv)
                 // raw 0x6064 -> free span [m] (spool model + zero + mast_run)
                 msg.position.push_back((float)wirehawk_bridge::raw_to_free_span(data.actual_position[i], i, cfg));
                 msg.target.push_back((float)wirehawk_bridge::raw_to_free_span(data.commanded_target[i], i, cfg));
+                msg.raw_position.push_back(data.actual_position[i]);
                 msg.torque.push_back(data.actual_torque[i]);
                 msg.status_word.push_back(data.status_word[i]);
                 msg.error_code.push_back(data.error_code[i]);

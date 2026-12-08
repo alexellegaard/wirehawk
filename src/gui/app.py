@@ -13,6 +13,7 @@ Run (ROS2 Jazzy + workspace sourced, GUI venv):
 Then open http://localhost:8080 — or http://<laptop-ip>:8080 from a phone on
 the same network while you're at the mast.
 """
+import json
 import queue
 import threading
 import time
@@ -42,10 +43,17 @@ class S:
     n_motor: int = 0
     n_diag: int = 0
     controller_state: int = 0   # 0=STOPPED, 1=TENSIONED, 2=ACTIVE (from /cdpr_node/state)
+    raw_position: list = field(default_factory=lambda: [0] * NUM)   # raw 0x6064 counts (0 if sim)
 
 
 state = S()
 state_requests = queue.Queue()   # UI -> ROS thread: requested run-state (int)
+
+
+def copy_counts():
+    """Copy the four raw encoder counts to the clipboard."""
+    payload = json.dumps(state.raw_position)
+    ui.run_javascript(f'navigator.clipboard.writeText({json.dumps(payload)})')
 
 
 class Monitor(Node):
@@ -80,6 +88,8 @@ class Monitor(Node):
         state.free_span = list(m.position)
         state.target = list(m.target)
         state.torque = [float(t) for t in m.torque]
+        # raw 0x6064 counts: real bridge fills them, sim leaves empty -> 0
+        state.raw_position = list(m.raw_position) if len(m.raw_position) >= NUM else [0] * NUM
         state.n_motor += 1
 
     def on_pose(self, p: PoseStamped):
@@ -131,9 +141,15 @@ def index():
             fs_lbl = [ui.label('') for _ in range(NUM)]
 
     with ui.card().classes('w-full'):
-        ui.label('Torque (0.1% rated)').classes('text-lg font-semibold')
+        ui.label('Torque (% rated)').classes('text-lg font-semibold')
         with ui.row().classes('gap-6'):
             tq_lbl = [ui.label('') for _ in range(NUM)]
+
+    with ui.card().classes('w-full'):
+        ui.label('Encoder counts (raw 0x6064)').classes('text-lg font-semibold')
+        with ui.row().classes('items-center gap-3'):
+            raw_lbl = [ui.label('') for _ in range(NUM)]
+            ui.button('Copy counts', icon='content_copy', on_click=copy_counts, color='blue')
 
     with ui.card().classes('w-full'):
         ui.label('FK pose (m)').classes('text-lg font-semibold')
@@ -158,8 +174,9 @@ def index():
         state_badge.color = colors.get(state.controller_state, 'grey')
         for i in range(NUM):
             fs_lbl[i].text = f'c{i + 1} {state.free_span[i]:.3f}'
-            tq_lbl[i].text = f'c{i + 1} {state.torque[i]:.0f}'
+            tq_lbl[i].text = f'c{i + 1} {state.torque[i] / 10.0:.1f}%'
             ten_lbl[i].text = f'c{i + 1} {state.tensions[i]:.3f}'
+            raw_lbl[i].text = f'c{i + 1} {state.raw_position[i]}'
         for i in range(3):
             pose_lbl[i].text = f"{'xyz'[i]} {state.pose[i]:.3f}"
         fs_plot.push([t], [[state.free_span[i]] for i in range(NUM)])

@@ -34,6 +34,7 @@ class Mock(Node):
         m.torque = [int(120 + 40 * math.sin(self.t * 0.5 + i)) for i in range(4)]
         m.status_word = [5687] * 4  # operation-enabled
         m.error_code = [0] * 4
+        m.raw_position = [int(-150000000 + 25000000 * i + 200000 * math.sin(self.t + i)) for i in range(4)]
         self.motor_pub.publish(m)
 
         p = PoseStamped()

@@ -12,7 +12,7 @@ from wirehawk_control.controller import CDPRController, ControllerState
 # kSchemaVersion. Bump BOTH together whenever MotorState.msg changes. A mismatch
 # means the Pi's wirehawk_msgs is stale: its MotorState deserializes to garbage
 # and the controller would run blind (field spool break).
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 class CDPRNode(Node):

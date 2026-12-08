@@ -17,7 +17,7 @@ constexpr int MAX_MOTORS = 8;
 // readable even when MotorState itself is mismatched) and the controller refuses
 // to command motion on a mismatch — a stale Pi's MotorState otherwise
 // deserializes to garbage and the controller runs blind (field spool break).
-constexpr uint32_t kSchemaVersion = 3;
+constexpr uint32_t kSchemaVersion = 4;
 
 // Drum geometry — the layer model mapping encoder counts <-> cable length.
 // Ported from wirehawk_spool/spool_model.py; MUST stay in sync with spool.yaml.
