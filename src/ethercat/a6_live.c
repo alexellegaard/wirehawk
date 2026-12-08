@@ -7,6 +7,7 @@
  *   hold 1 / 2 / 3 / 4   move that winch (hold = continuous, release = stop)
  *   +                    set direction to EXTEND; each further press speeds up
  *   -                    set direction to RETRACT; each further press speeds up
+ *   x                    print the current raw encoder counts (0x6064) for all motors
  *   q  (or Ctrl+C)       quit
  *   0 or space           stop all motors
  *
@@ -244,7 +245,7 @@ int main(int argc, char *argv[])
     set_raw();
     printf("Live jog ready.\n");
     printf("  hold 1/2/3/4 = move that winch    + = extend (speed up)   - = retract (speed up)\n");
-    printf("  0/space = stop all                 q or Ctrl+C = quit\n");
+    printf("  x = print raw encoder counts      0/space = stop all       q or Ctrl+C = quit\n");
 
     int      active[MAX_MOTORS] = {0};
     uint32_t seen[MAX_MOTORS] = {0};
@@ -295,6 +296,12 @@ int main(int argc, char *argv[])
             else if (c == '0' || c == ' ')
             {
                 for (int m = 0; m < n; m++) { if (active[m]) { active[m] = 0; seen[m] = 0; printf("[motor %d OFF]\n", m + 1); } }
+            }
+            else if (c == 'x' || c == 'X')
+            {
+                printf("[counts]");
+                for (int m = 0; m < n; m++) printf(" %d", tx[m]->position_actual);
+                printf("\n");
             }
         }
 
