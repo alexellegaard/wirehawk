@@ -49,3 +49,7 @@ ros2 run wirehawk_control keyboard_teleop --ros-args --params-file ~/wirehawk/in
 2. **Ropes disconnected from the TCP** for any first-enable / direction test.
 3. **No abrupt motions** — gentle ramped commands only.
 4. **E-stop** = hard stop (cuts power, brakes engage). Note the known brake gap: a *drive* fault does not engage the brake until the relay is re-wired (see `FIELD_COMMISSIONING.md`).
+
+## Deploying a code change
+
+This guide assumes a calibrated, already-built system. To change **code** (fix or feature), deploy it the same way as a calibration change — commit + push on the laptop, then pull + rebuild on the Pi. Exact commands in `FIELD_COMMISSIONING.md` step 6. The key points: the Pi pull is `git reset --hard origin/gui-integration` (**not** `git pull`), it also does `git clean -fdx src/ethercat && make -C src/ethercat`, and it builds only `wirehawk_msgs` + `wirehawk_ethercat_bridge` (never a full `colcon build` — Gazebo isn't on the Pi).

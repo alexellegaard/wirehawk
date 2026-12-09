@@ -94,17 +94,23 @@ python3 ~/wirehawk/src/wirehawk_control/scripts/log_zeros.py
 
 ## 6. Commit + deploy
 
-Laptop:
+Every change is made on the **laptop**, committed + pushed, then the **Pi pulls**. The Pi is **pull-only** — never edit files on the Pi; any stray local change is discarded on the next pull. Push a checkpoint *before* any risky change so there's a rollback point.
+
+**Laptop — commit + push:**
 
 ```bash
 cd ~/wirehawk && git add -A && git commit -m "field calibration: <describe what changed>" && git push
 ```
 
-Pi (pull-only):
+**Pi — pull + rebuild (pull-only):**
 
 ```bash
 cd ~/wirehawk && git fetch origin && git reset --hard origin/gui-integration && git clean -fdx src/ethercat && make -C src/ethercat && source /opt/ros/jazzy/setup.bash && colcon build --packages-select wirehawk_msgs wirehawk_ethercat_bridge
 ```
+
+- `git reset --hard origin/gui-integration` — **not** `git pull`: a hard reset discards any stray local change and makes the Pi match `origin` exactly (no merge surprises).
+- `git clean -fdx src/ethercat` + `make -C src/ethercat` — deletes the compiled C tools and rebuilds them (`a6_live`, `a6_encoder`, …).
+- `colcon build --packages-select wirehawk_msgs wirehawk_ethercat_bridge` — **only these two**. A full `colcon build` fails on `wirehawk_gazebo` (needs `gz-sim8`, which isn't on the Pi). Build `wirehawk_msgs` and the bridge **together** — a stale msgs build makes the controller drop every feedback message (schema mismatch) and run blind.
 
 ## 7. First launch + verify
 
