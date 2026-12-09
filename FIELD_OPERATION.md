@@ -19,7 +19,20 @@ cd ~/wirehawk && source /opt/ros/jazzy/setup.bash && source install/setup.bash
 ros2 launch wirehawk_control cdpr.launch.py world:=field backend:=real
 ```
 
-## 4. Drive (laptop, second terminal)
+## 4. Enable control (STOPPED → TENSIONED → ACTIVE)
+
+The controller starts in **STOPPED** — it publishes nothing and the motors hold. To move, set the state (the same call the GUI buttons make):
+
+```bash
+ros2 service call /cdpr_node/set_state wirehawk_msgs/srv/SetControllerState "{state: 1}"   # TENSIONED — tensions the cables
+ros2 service call /cdpr_node/set_state wirehawk_msgs/srv/SetControllerState "{state: 2}"   # ACTIVE — position control live
+```
+
+- `state: 0` = STOPPED (hold), `1` = TENSIONED (tension-only), `2` = ACTIVE (position + tension).
+- **The FK must be converged first** (`/cdpr/diagnostic` index 13 = 1.0) — otherwise ACTIVE holds and nothing moves. If it won't converge, the gears/zeros are stale → `FIELD_COMMISSIONING.md` step 8.
+- Back to STOPPED anytime: `"{state: 0}"`.
+
+## 5. Drive (laptop, second terminal)
 
 ```bash
 cd ~/wirehawk && source /opt/ros/jazzy/setup.bash && source install/setup.bash

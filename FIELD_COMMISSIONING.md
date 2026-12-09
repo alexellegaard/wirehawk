@@ -7,7 +7,7 @@ Use this when starting fresh or after the physical setup changes (spool replaced
 - **Pi** — field EtherCAT master, **pull-only** (never edit here). Runs `ethercat_bridge_node`.
 - **Laptop** — the controller, the sim, and all commissioning tools.
 
-Both share one ROS2 network over DDS. The bridge converts raw encoder → **free-span cable length** (anchor/pulley → TCP, in metres) using three constants it owns — `zero_ticks`, `mast_run`, `direction` — so the controller never sees a raw encoder count, and it finds the start position itself via FK.
+Both share one ROS2 network over DDS. The bridge converts raw encoder → **free-span cable length** (anchor/pulley → TCP, in metres) using constants it owns — `zero_ticks`, `mast_run`, `direction`, and a per-motor `gear_ratio` — so the controller never sees a raw encoder count, and it finds the start position itself via FK.
 
 ---
 
@@ -16,7 +16,7 @@ Both share one ROS2 network over DDS. The bridge converts raw encoder → **free
 Laptop:
 
 ```bash
-cd ~/wirehawk && git checkout control-bridge-integration && git pull
+cd ~/wirehawk && git checkout gui-integration && git pull
 source /opt/ros/jazzy/setup.bash
 colcon build
 ```
@@ -24,7 +24,7 @@ colcon build
 Pi (pull-only):
 
 ```bash
-cd ~/wirehawk && git fetch origin && git reset --hard origin/control-bridge-integration && git clean -fdx src/ethercat
+cd ~/wirehawk && git fetch origin && git reset --hard origin/gui-integration && git clean -fdx src/ethercat
 make -C src/ethercat
 source /opt/ros/jazzy/setup.bash
 colcon build --packages-select wirehawk_msgs wirehawk_ethercat_bridge
@@ -103,7 +103,7 @@ cd ~/wirehawk && git add -A && git commit -m "field calibration: <describe what 
 Pi (pull-only):
 
 ```bash
-cd ~/wirehawk && git fetch origin && git reset --hard origin/control-bridge-integration && git clean -fdx src/ethercat && make -C src/ethercat && source /opt/ros/jazzy/setup.bash && colcon build --packages-select wirehawk_msgs wirehawk_ethercat_bridge
+cd ~/wirehawk && git fetch origin && git reset --hard origin/gui-integration && git clean -fdx src/ethercat && make -C src/ethercat && source /opt/ros/jazzy/setup.bash && colcon build --packages-select wirehawk_msgs wirehawk_ethercat_bridge
 ```
 
 ## 7. First launch + verify
@@ -124,6 +124,23 @@ Checks:
 3. **Handedness** — nudge **+x**
    - [ ] The hawk moves the expected physical direction.
 
+## 8. Calibrate the per-mast gear ratios (each rewind, or when winding drifts)
+
+`gear_ratio` in `ethercat_bridge.yaml` is a **per-motor list** (slave order: mast1 → mast2 → mast3 → mast4), starting at the empirical baseline `1.058` (fitted together with `rope_d_m: 0.0019` from the 71-pt encoder test). A skewed/uneven winding changes each drum's effective diameter, which shows up as a *scale* error in the reported free-span. Re-fit after every rewind:
+
+1. Launch (step 7) and let the startup pretension finish — cables taut.
+2. Hold tension:
+   ```bash
+   ros2 service call /cdpr_node/set_state wirehawk_msgs/srv/SetControllerState "{state: 1}"
+   ```
+3. Laser-measure each cable's free-span (pulley → TCP) → `measured[i]`.
+4. Read the bridge's reported free-span per cable (`ros2 topic echo /real/state/motors`, `position` field) → `reported[i]`.
+5. `new_gear[i] = old_gear[i] × (reported[i] / measured[i])`. `reported < measured` ⇒ gear drops; `reported > measured` ⇒ gear rises.
+6. Write the list, commit + push, then Pi pull + rebuild (`colcon build --packages-select wirehawk_msgs wirehawk_ethercat_bridge`) + restart the bridge.
+7. Re-verify: FK `4/4 taut`, LOO ≈ 0.
+
+> **Offset vs scale:** `zero_ticks` is the *offset* (rope at the pulley) — re-log on rewind/re-termination, then leave it. `gear_ratio` is the *scale* (effective drum diameter) — re-fit each rewind. Don't fold a length error into the zero: the zero is a constant, the skew is a percentage, and mixing them is what breaks horizontal motion.
+
 ---
 
 ## Safety (read before touching hardware)
@@ -142,5 +159,5 @@ Checks:
 | `src/wirehawk_control/scripts/mast_position.py` | laptop | `MEASUREMENTS` (6 distances) — you |
 | `src/wirehawk_control/scripts/commission_field.py` | laptop | `ANCHORS_XY`, `PULLEY_Z` — you |
 | `src/wirehawk_control/config/cdpr_params_field.yaml` | laptop | `anchors`, `workspace_*`, `payload_mass`, `tcp_attachment_length` — you / `commission_field.py` |
-| `src/wirehawk_ethercat_bridge/config/ethercat_bridge.yaml` | laptop → Pi | `zero_ticks` (`log_zeros.py`), `mast_run`, `direction` — you |
+| `src/wirehawk_ethercat_bridge/config/ethercat_bridge.yaml` | laptop → Pi | `zero_ticks` (`log_zeros.py`), `gear_ratio` (per-motor list), `mast_run`, `direction` — you |
 | `src/wirehawk_gazebo/worlds/wirehawk_world_field.sdf` | laptop | generated (`commission_field.py`) + launch-templated |
