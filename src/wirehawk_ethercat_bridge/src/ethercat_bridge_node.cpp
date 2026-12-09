@@ -31,7 +31,7 @@ int main(int argc, char** argv)
     node->declare_parameter("max_speed",     cfg.max_speed);
     node->declare_parameter("max_accel",     cfg.max_accel);
     node->declare_parameter("pos_feedback_gain", cfg.pos_feedback_gain);
-    node->declare_parameter("gear_ratio",    cfg.gear_ratio);
+    node->declare_parameter("gear_ratio",    std::vector<double>{1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0});
     node->declare_parameter("mast_run",      cfg.mast_run);
     node->declare_parameter("spool_total_m", cfg.spool.total_m);
     node->declare_parameter("spool_core_d_m", cfg.spool.core_d_m);
@@ -54,7 +54,11 @@ int main(int argc, char** argv)
     cfg.max_speed      = node->get_parameter("max_speed").as_double();
     cfg.max_accel      = node->get_parameter("max_accel").as_double();
     cfg.pos_feedback_gain = node->get_parameter("pos_feedback_gain").as_double();
-    cfg.gear_ratio     = node->get_parameter("gear_ratio").as_double();
+    {
+        auto g = node->get_parameter("gear_ratio").as_double_array();
+        for (size_t i = 0; i < cfg.gear_ratio.size(); i++)
+            cfg.gear_ratio[i] = (i < g.size()) ? g[i] : 1.0;
+    }
     cfg.mast_run       = node->get_parameter("mast_run").as_double();
     cfg.spool.total_m  = node->get_parameter("spool_total_m").as_double();
     cfg.spool.core_d_m = node->get_parameter("spool_core_d_m").as_double();

@@ -20,10 +20,10 @@ ethercat_bridge:
     pos_feedback_gain: 20.0      # 1/s: position drift correction on top of the interpolator's velocity
                                  # feedforward. Feedforward = d(cmd)/dt at the 100 Hz command rate; this
                                  # small term closes residual position drift without the sawtooth.
-    gear_ratio: 1.058            # CALIBRATION: empirical fit to the 71-pt off-spool encoder test (2026-12-08).
-                                 # Fit jointly with spool_rope_d_m (the two are degenerate, ~0.19 gear per 0.1 mm rope).
-                                 # Prior 1.068 (=140000/131072, single laser cal) over-attributed the ~6.8% scale error
-                                 # to the gear; the rope also packs tighter (~1.9 mm effective). Verify electronic-gear SDO.
+    gear_ratio: [1.058, 1.018, 1.058, 0.981]  # per-motor calibration scale (slave order 0=mast1..3=mast4).
+                                 # Base 1.058 = global fit with rope 1.9 mm. mast2 (1.018) / mast4 (0.981) lowered to
+                                 # absorb their skewed-layering diameter error (laser-verified 2026-12-08).
+                                 # TEMPORARY: reset mast2/mast4 to 1.058 after rewinding. Verify electronic-gear SDO.
     mast_run: 3.0                # winch-drum -> top-pulley cable [m]. The fixed cable that is always out,
                                  # independent of the TCP. The bridge subtracts it, so it publishes the free
                                  # span (anchor/pulley -> TCP), never the total paid-out length.

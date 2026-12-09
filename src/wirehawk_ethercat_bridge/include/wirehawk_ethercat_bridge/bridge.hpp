@@ -87,7 +87,7 @@ struct Config {
     double  max_speed      = 131072.0;   // counts/s   (trapezoid speed limit)
     double  max_accel      = 1310720.0;  // counts/s^2 (trapezoid accel limit)
     double  pos_feedback_gain = 20.0;    // 1/s: position drift correction on top of velocity feedforward
-    double  gear_ratio     = 1.0;        // motor revs per drum rev
+    std::array<double, MAX_MOTORS> gear_ratio{}; // per-motor calibration scale (slave order)
     double  mast_run       = 3.0;        // winch-drum -> top-pulley cable [m]
     SpoolSpec spool;                     // drum geometry (counts <-> length)
     std::array<int32_t, MAX_MOTORS> zero_ticks{};  // raw 0x6064 at "rope end at the pulley" (slave order)
@@ -104,14 +104,14 @@ struct Config {
 // controller works purely in free-span metres and never sees encoder counts.
 inline double raw_to_free_span(int32_t raw, int idx, const Config& cfg) {
     double delta = (double)((int64_t)raw - (int64_t)cfg.zero_ticks[idx]) * (double)cfg.direction[idx];
-    double total_counts = delta + spool_length_to_counts(cfg.mast_run, cfg.spool, cfg.counts_per_rev, cfg.gear_ratio);
-    return spool_counts_to_length(total_counts, cfg.spool, cfg.counts_per_rev, cfg.gear_ratio) - cfg.mast_run;
+    double total_counts = delta + spool_length_to_counts(cfg.mast_run, cfg.spool, cfg.counts_per_rev, cfg.gear_ratio[idx]);
+    return spool_counts_to_length(total_counts, cfg.spool, cfg.counts_per_rev, cfg.gear_ratio[idx]) - cfg.mast_run;
 }
 
 // free-span cable length [m] -> raw 0x607A target. Exact inverse of raw_to_free_span.
 inline int32_t free_span_to_raw(double free_span, int idx, const Config& cfg) {
-    double total = spool_length_to_counts(cfg.mast_run + free_span, cfg.spool, cfg.counts_per_rev, cfg.gear_ratio);
-    double mast  = spool_length_to_counts(cfg.mast_run, cfg.spool, cfg.counts_per_rev, cfg.gear_ratio);
+    double total = spool_length_to_counts(cfg.mast_run + free_span, cfg.spool, cfg.counts_per_rev, cfg.gear_ratio[idx]);
+    double mast  = spool_length_to_counts(cfg.mast_run, cfg.spool, cfg.counts_per_rev, cfg.gear_ratio[idx]);
     int64_t raw = (int64_t)cfg.zero_ticks[idx] + (int64_t)cfg.direction[idx] * (int64_t)llround(total - mast);
     return (int32_t)raw;
 }
