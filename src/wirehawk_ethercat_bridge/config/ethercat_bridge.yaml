@@ -20,10 +20,10 @@ ethercat_bridge:
     pos_feedback_gain: 20.0      # 1/s: position drift correction on top of the interpolator's velocity
                                  # feedforward. Feedforward = d(cmd)/dt at the 100 Hz command rate; this
                                  # small term closes residual position drift without the sawtooth.
-    gear_ratio: [1.058, 1.018, 1.058, 0.981]  # per-motor calibration scale (slave order 0=mast1..3=mast4).
-                                 # Base 1.058 = global fit with rope 1.9 mm. mast2 (1.018) / mast4 (0.981) lowered to
-                                 # absorb their skewed-layering diameter error (laser-verified 2026-12-08).
-                                 # TEMPORARY: reset mast2/mast4 to 1.058 after rewinding. Verify electronic-gear SDO.
+    gear_ratio: [1.058, 1.058, 1.058, 1.058]  # per-motor calibration scale (slave order 0=mast1..3=mast4).
+                                 # Base 1.058 = global fit with rope 1.9 mm. mast2/mast4 respooled 2026-12-09 and reset
+                                 # to baseline — re-verify via laser (FIELD_COMMISSIONING.md step 8) and re-fit if still off.
+                                 # Verify electronic-gear SDO.
     mast_run: 3.0                # winch-drum -> top-pulley cable [m]. The fixed cable that is always out,
                                  # independent of the TCP. The bridge subtracts it, so it publishes the free
                                  # span (anchor/pulley -> TCP), never the total paid-out length.
@@ -37,7 +37,7 @@ ethercat_bridge:
     # 2=mast3, 3=mast4 — the CW daisy-chain). Logged once via log_zeros.py; only
     # changes if a spool is replaced or a drive is re-homed. Battery-backed
     # multi-turn encoder => survives power cycles.
-    zero_ticks: [-160891351, -72606063, -137679889, 14414984]
+    zero_ticks: [-160891351, -74253526, -137679889, 12416302]
 
     direction: [-1, -1, -1, -1]  # per-motor winding sign: +1 = normal (positive counts = cable winds IN),
                                  # -1 = reversed. Negates that motor's logical counts on both command and
