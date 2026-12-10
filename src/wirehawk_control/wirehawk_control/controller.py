@@ -63,6 +63,7 @@ class CDPRController:
         self.taut_mask = np.ones(self.kinematics.num_cables, dtype=bool)
         self._last_status = None
         self._tick = 0
+        self._last_print_tick = -10**9   # cooldown for the rate-limited FK status print
         self.fk_converged = True
         self.tensions = np.zeros(self.kinematics.num_cables, dtype=float)
         self.command_lengths = self.L_m.copy()          # free-span [m]
@@ -184,8 +185,11 @@ class CDPRController:
             r_loo = self.kinematics.leave_one_out_residuals(self.L_m, self.P_est)
             full = status + " | LOO [" + ", ".join(f"{r:+.2f}" for r in r_loo) + "]"
         self._tick += 1
-        if status != self._last_status or self._tick % 250 == 0:
+        # Rate-limit the FK status print to ~1 Hz: it thrashes between taut-counts
+        # when the lengths are marginal, so the on-change trigger fires every tick.
+        if self._tick - self._last_print_tick >= 50:
             print(f"[wirehawk] {full}", flush=True)
+            self._last_print_tick = self._tick
             self._last_status = status
 
         # 4b. Cable tensions at the FK estimate — the slack indicator for
