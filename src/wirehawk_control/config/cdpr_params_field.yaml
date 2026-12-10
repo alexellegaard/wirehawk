@@ -9,16 +9,16 @@
 # Wirehawk control params — world: field (field, non-square quadrilateral)
 # Anchors in SLAVE (daisy-chain) order: mast1 -> mast2 -> mast3 -> mast4 (clockwise).
 # Frame: +x = "right" standing behind mast 1 looking into the workspace, +y = "up". z = pulley height.
-#   mast 1        = ( 7.3222, -11.1349)
-#   mast 2        = (-9.2198, -11.1349)
-#   mast 3        = (-9.0137,   8.7221)
-#   mast 4 (tail) = (10.9113,  13.5478)
+#   mast 1        = ( 5.9056, -10.2868)
+#   mast 2        = (-10.8982, -10.2868)
+#   mast 3        = (-6.9038,   8.9432)
+#   mast 4 (tail) = (11.8965,  11.6305)
 cdpr_node:
   ros__parameters:
-    anchors: [6.7783, -11.3079, 2.4100, -10.7338, -11.3079, 2.6500, -7.0608, 8.6317, 2.1300, 11.0163, 13.9840, 1.8400]
+    anchors: [5.9056, -10.2868, 2.4100, -10.8982, -10.2868, 2.6500, -6.9038, 8.9432, 2.1300, 11.8965, 11.6305, 1.8400]
     start_position: [1.0966, -1.1147, 1.2000]
-    workspace_min: [-9.7338, -10.3079, -2.5000]   # TEMP: z lowered below the slack hang so the FK can latch; restore 0.3 once the TCP is raised
-    workspace_max: [10.0163, 12.9840, 2.7000]
+    workspace_min: [-9.8982, -9.2868, 0.3000]
+    workspace_max: [10.8965, 10.6305, 2.7000]
     max_linear_speed: 0.2
     max_linear_accel: 0.2
     max_linear_decel: 0.2
@@ -52,8 +52,8 @@ keyboard_teleop:
 
 bird_sweeper:
   ros__parameters:
-    workspace_min: [-9.7338, -10.3079, -2.5000]
-    workspace_max: [10.0163, 12.9840, 2.7000]
+    workspace_min: [-9.8982, -9.2868, 0.3000]
+    workspace_max: [10.8965, 10.6305, 2.7000]
     max_decel: 2.0
     lateral_gain: 0.5
     scare_radius: 0.0

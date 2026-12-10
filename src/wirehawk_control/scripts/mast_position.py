@@ -42,12 +42,12 @@ import random
 # INPUT
 # ----------------------------------------------------------------------------
 MEASUREMENTS = {
-    "d01": [16.765],        # mast 1 <-> mast 2   (side)
-    "d12": [20.135],        # mast 2 <-> mast 3   (side)
-    "d23": [20.699],        # mast 3 <-> mast 4   (side)
-    "d30": [25.175],        # mast 4 <-> mast 1   (side)
-    "d02": [25.415],        # mast 1 <-> mast 3   (diagonal)
-    "d13": [32.910],        # mast 2 <-> mast 4   (diagonal)
+    "d01": [16.73],         # mast 1 <-> mast 2   (side, laser anchor-to-anchor)
+    "d12": [19.55],         # mast 2 <-> mast 3   (side, laser from ground +-0.5 m)
+    "d23": [18.92],         # mast 3 <-> mast 4   (side, laser from ground +-0.5 m)
+    "d30": [22.64],         # mast 4 <-> mast 1   (side, laser from ground +-0.5 m)
+    "d02": [23.20],         # mast 1 <-> mast 3   (diagonal, laser from ground +-0.5 m)
+    "d13": [31.75],         # mast 2 <-> mast 4   (diagonal, laser from ground +-0.5 m)
 }
 
 # Field-frame transform: +x = "right" (standing behind mast 1), +y = "up",
