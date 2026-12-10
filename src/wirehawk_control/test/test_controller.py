@@ -5,7 +5,7 @@ import numpy as np
 from wirehawk_control.controller import CDPRController, ControllerState
 
 
-def make_controller():
+def make_controller(**kwargs):
     # 20x20_3m world params (matching cdpr_params_20x20_3m.yaml).
     anchors = np.array([
         [10.0, 10.0, 3.0], [10.0, -10.0, 3.0],
@@ -16,7 +16,8 @@ def make_controller():
         ws_min=[-7.0, -7.0, 0.3], ws_max=[7.0, 7.0, 2.7],
         max_speed=1.0, max_accel=0.5, max_decel=0.5,
         EA=98100.0, mass=3.0, fk_gain=0.5,
-        max_cable_speed=6.0, max_cable_accel=4.0)
+        max_cable_speed=6.0, max_cable_accel=4.0,
+        **kwargs)
     c.set_state(ControllerState.ACTIVE)  # tests drive the controller
     return c
 
@@ -103,6 +104,35 @@ class TestController(unittest.TestCase):
         c.set_state(ControllerState.ACTIVE)
         self.assertEqual(c.state, ControllerState.ACTIVE)
         self.assertFalse(c.set_state(99))  # invalid state value
+
+    def test_torque_slack_controller_dead_band(self):
+        c = make_controller(slack_torque_enable=True)
+        dt = 1.0 / 50.0
+        # Resume + latch with perfect-tracking feedback.
+        for _ in range(5):
+            c.step(dt, c.command_lengths)
+        self.assertTrue(c.target_latched, "resume should latch the target")
+        L_fixed = c.L_m.copy()
+        # cable 0 slack (0), cables 1-2 in-band (150), cable 3 over-tight (250).
+        torque = np.array([0.0, 150.0, 150.0, 250.0])
+        for _ in range(50):
+            c.step(dt, L_fixed, torque)
+        self.assertLess(c.L_slack[0], 0.0, "slack cable should wind in")
+        self.assertGreater(c.L_slack[3], 0.0, "over-tight cable should wind out")
+        self.assertAlmostEqual(c.L_slack[1], 0.0, places=9)
+        self.assertAlmostEqual(c.L_slack[2], 0.0, places=9)
+
+    def test_torque_disabled_falls_back_to_geometric(self):
+        c = make_controller()  # slack_torque_enable defaults False
+        dt = 1.0 / 50.0
+        for _ in range(5):
+            c.step(dt, c.command_lengths)
+        # Feeding torque with torque disabled must NOT touch L_slack.
+        torque = np.array([0.0, 0.0, 0.0, 0.0])
+        for _ in range(10):
+            c.step(dt, c.command_lengths, torque)
+        np.testing.assert_allclose(c.L_slack, np.zeros(4),
+                                   err_msg="torque disabled must leave L_slack at zero")
 
 
 if __name__ == '__main__':

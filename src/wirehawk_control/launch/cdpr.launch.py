@@ -31,6 +31,12 @@ def generate_launch_description():
     hold_until_feedback = PythonExpression([
         "'True' if '", backend, "' == 'real' else 'False'"
     ])
+    # Torque tension feedback only exists on the real backend (the sim bridge
+    # publishes torque=0). Derive the enable flag from the backend so the
+    # controller falls back to the geometric correction under backend:=sim.
+    slack_torque_enable = PythonExpression([
+        "'True' if '", backend, "' == 'real' else 'False'"
+    ])
 
     sim_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
@@ -44,7 +50,8 @@ def generate_launch_description():
         package='wirehawk_control',
         executable='cdpr_node',
         name='cdpr_node',
-        parameters=[params_file, {'hold_until_feedback': hold_until_feedback}],
+        parameters=[params_file, {'hold_until_feedback': hold_until_feedback,
+                                  'slack_torque_enable': slack_torque_enable}],
         remappings=[('state/motors', state_topic)],
         output='screen'
     )
