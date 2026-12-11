@@ -50,11 +50,6 @@ class CDPRNode(Node):
         self.declare_parameter('slack_threshold', 0.02)
         self.declare_parameter('cable_correction_gain', 0.3)
         self.declare_parameter('cable_correction_clip', 2.0)
-        self.declare_parameter('slack_torque_enable', False)
-        self.declare_parameter('slack_torque_low', 100.0)
-        self.declare_parameter('slack_torque_high', 200.0)
-        self.declare_parameter('slack_torque_gain', 1.0e-4)
-        self.declare_parameter('slack_torque_clip', 1.0)
         # Startup-race guard: publish nothing until the first valid feedback
         # arrives (set True for backend:=real). False for the sim, whose bridge
         # only echoes commands and would otherwise deadlock.
@@ -89,16 +84,10 @@ class CDPRNode(Node):
             cable_correction_gain=float(self.get_parameter('cable_correction_gain').value),
             cable_correction_clip=float(self.get_parameter('cable_correction_clip').value),
             slack_threshold=float(self.get_parameter('slack_threshold').value),
-            slack_torque_enable=self.get_parameter('slack_torque_enable').value,
-            slack_torque_low=float(self.get_parameter('slack_torque_low').value),
-            slack_torque_high=float(self.get_parameter('slack_torque_high').value),
-            slack_torque_gain=float(self.get_parameter('slack_torque_gain').value),
-            slack_torque_clip=float(self.get_parameter('slack_torque_clip').value),
         )
 
         self.last_cmd_time = self.get_clock().now()
         self.measured_lengths = None      # None until the first state/motors arrives
-        self.measured_torque = None       # None until the first state/motors arrives
         self.feedback_invalid = False     # True while readback has negative free span (bridge zero/mast_run mismatch)
         self.last_state_time = None
 
@@ -182,7 +171,6 @@ class CDPRNode(Node):
             self.last_state_time = self.get_clock().now()
             return
         self.measured_lengths = lengths + self.tcp_attachment_length
-        self.measured_torque = np.asarray(msg.torque, dtype=float)
         self.feedback_invalid = False
         self.last_state_time = self.get_clock().now()
 
@@ -209,7 +197,7 @@ class CDPRNode(Node):
         if (now - self.last_cmd_time).nanoseconds / 1e9 > self.cmd_timeout:
             self.controller.stop()
 
-        lengths = self.controller.step(self.dt, self.measured_lengths, self.measured_torque)
+        lengths = self.controller.step(self.dt, self.measured_lengths)
 
         # STOPPED: publish nothing — the bridge holds the last target and the
         # motors stay put. (step() still ran so the FK keeps updating for the GUI.)
@@ -231,9 +219,8 @@ class CDPRNode(Node):
         self.pose_pub.publish(pose)
 
         # Diagnostic: FK estimate, target, integral length correction, the
-        # position error, FK convergence flag, cable tensions (slack indicator),
-        # the measured cable lengths (raw feedback cross-check) and the torque
-        # tension correction.
+        # position error, FK convergence flag, cable tensions (slack indicator)
+        # and the measured cable lengths (raw feedback cross-check).
         diag = Float64MultiArray()
         diag.data = (
             [float(x) for x in self.controller.P_est]
@@ -243,7 +230,6 @@ class CDPRNode(Node):
             + [1.0 if self.controller.fk_converged else 0.0]
             + [float(x) for x in self.controller.tensions]
             + [float(x) for x in self.controller.L_m]
-            + [float(x) for x in self.controller.L_slack]
         )
         self.diag_pub.publish(diag)
 

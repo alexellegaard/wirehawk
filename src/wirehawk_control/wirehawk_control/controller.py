@@ -31,9 +31,7 @@ class ControllerState(Enum):
 class CDPRController:
     def __init__(self, anchors, start_pos, ws_min, ws_max, max_speed, max_accel, max_decel,
                  EA, mass, fk_gain, max_cable_speed, max_cable_accel,
-                 slack_threshold=0.02, cable_correction_gain=0.3, cable_correction_clip=2.0,
-                 slack_torque_enable=False, slack_torque_low=100.0, slack_torque_high=200.0,
-                 slack_torque_gain=1.0e-4, slack_torque_clip=1.0):
+                 slack_threshold=0.02, cable_correction_gain=0.3, cable_correction_clip=2.0):
         self.kinematics = CDPRKinematics(np.asarray(anchors, dtype=float))
         self.start_pos = np.asarray(start_pos, dtype=float)
         self.ws_min = np.asarray(ws_min, dtype=float)
@@ -51,11 +49,6 @@ class CDPRController:
         self.slack_threshold = float(slack_threshold)           # m: FK consistency threshold (residual norm)
         self.cable_correction_gain = float(cable_correction_gain)  # 1/s: tension-maintenance gain
         self.cable_correction_clip = float(cable_correction_clip)  # m: anti-windup bound
-        self.slack_torque_enable = bool(slack_torque_enable)       # True -> torque (0x6077) tension feedback
-        self.slack_torque_low = float(slack_torque_low)            # |0x6077| below = slack -> wind in
-        self.slack_torque_high = float(slack_torque_high)          # |0x6077| above = over-tight -> wind out
-        self.slack_torque_gain = float(slack_torque_gain)          # m/s per torque-unit (weak)
-        self.slack_torque_clip = float(slack_torque_clip)          # m anti-windup
 
         self.target_pos = np.clip(self.start_pos, self.ws_min, self.ws_max)
         self.target_vel = np.zeros(3, dtype=float)
@@ -65,7 +58,6 @@ class CDPRController:
         self.L_m = self.kinematics.compute_commanded_lengths(self.target_pos)
         self.L_integral = np.zeros(self.kinematics.num_cables, dtype=float)
         self.L_corr = np.zeros(self.kinematics.num_cables, dtype=float)
-        self.L_slack = np.zeros(self.kinematics.num_cables, dtype=float)  # torque tension correction
         self.n_taut = self.kinematics.num_cables
         self.P_est_prev2 = self.P_est.copy()   # two-tick history for the FK's temporal prior
         self.taut_mask = np.ones(self.kinematics.num_cables, dtype=bool)
@@ -116,13 +108,11 @@ class CDPRController:
         self.state = state
         return True
 
-    def step(self, dt: float, measured_lengths, measured_torque=None) -> np.ndarray:
+    def step(self, dt: float, measured_lengths) -> np.ndarray:
         """Advance one control step; returns the commanded free-span lengths [m].
 
         measured_lengths: float array of per-winch free spans (anchor->TCP), or
         None if no feedback has arrived yet (then the last known length is reused).
-        measured_torque: float array of per-winch |0x6077| torque (0.1% rated),
-        or None. Used by the torque tension controller when slack_torque_enable.
         """
         # 1. Asymmetric slew-rate limiter: snappy acceleration (max_accel),
         #    gentle braking/reversal (max_decel). Overshoot happens only on
@@ -255,39 +245,26 @@ class CDPRController:
             self.L_integral = u @ coeffs
             self.L_integral = np.clip(self.L_integral, -0.5, 0.5)
 
-        # 6b. Tension controller — owns the redundant cable DOF. ONE controller
-        # with a chosen signal: torque (0x6077, physical tension) when enabled
-        # (real backend), else the geometric model-consistency residual
-        # e_rt = L_ideal - L_m (sim / no-torque fallback). Never both — they
-        # target the same DOF and would fight.
-        if self.slack_torque_enable and measured_torque is not None:
-            tau = np.abs(np.asarray(measured_torque, dtype=float))
-            # Two-sided dead-band: wind IN slack cables (below low), wind OUT
-            # over-tensioned cables (above high), hold in between so spring
-            # compliance and payload load-sharing stay untouched.
-            e_tau = np.where(tau < self.slack_torque_low, tau - self.slack_torque_low,
-                             np.where(tau > self.slack_torque_high, tau - self.slack_torque_high, 0.0))
-            self.L_slack += self.slack_torque_gain * e_tau * dt
-            self.L_slack = np.clip(self.L_slack, -self.slack_torque_clip,
-                                   self.slack_torque_clip)
-            L_tension = self.L_slack
-        else:
-            # Geometric fallback: pull slack cables toward their ideal length.
-            # e_rt < 0 on a slack cable (measured exceeds the chord), ~0 on taut.
-            # Anti-windup: freeze while rate-limited (the feedforward IK(target)
-            # already winds a slack cable in to just-taut; double-counting over-tensions).
-            L_ideal = self.kinematics.compute_commanded_lengths(self.P_est)
-            e_rt = L_ideal - self.L_m
-            self.L_corr += np.where(self.command_was_clamped, 0.0,
-                                    self.cable_correction_gain * e_rt * dt)
-            self.L_corr = np.clip(self.L_corr, -self.cable_correction_clip,
-                                  self.cable_correction_clip)
-            L_tension = self.L_corr
+        # 6b. Cable-correction controller (tension maintenance): pull slack
+        # cables toward their ideal length for the estimated pose. e_rt < 0 on
+        # a slack cable (its measured length exceeds the chord) and ~0 on taut
+        # cables (the FK fit them exactly), so this winds in only slack cables.
+        # Anti-windup: freeze it while the command is rate-limited. The
+        # feedforward IK(target) ALREADY winds a slack cable in to just-taut, so
+        # integrating e_rt on top of that would over-tension (double-count);
+        # gating on command_was_clamped skips the correction during the
+        # feedforward's own wind-in transient.
+        L_ideal = self.kinematics.compute_commanded_lengths(self.P_est)
+        e_rt = L_ideal - self.L_m
+        self.L_corr += np.where(self.command_was_clamped, 0.0,
+                                self.cable_correction_gain * e_rt * dt)
+        self.L_corr = np.clip(self.L_corr, -self.cable_correction_clip,
+                              self.cable_correction_clip)
 
         # 7. Commanded lengths = geometric IK + integral position feedback +
-        #    tension correction (torque or geometric).
+        #    cable correction (tension maintenance).
         L_ff = self.kinematics.compute_commanded_lengths(self.target_pos)
-        L_d = np.clip(L_ff + self.L_integral + L_tension, 0.05, 60.0)
+        L_d = np.clip(L_ff + self.L_integral + self.L_corr, 0.05, 60.0)
 
         # 8. Commanded free spans, with a per-cable speed clamp so the commanded
         #    drum rate never exceeds the task cable-speed limit. The real bridge
@@ -318,5 +295,4 @@ class CDPRController:
             'n_taut': self.n_taut,
             'taut_mask': self.taut_mask.astype(float),
             'cable_correction': self.L_corr.copy(),
-            'torque_correction': self.L_slack.copy(),
         }
