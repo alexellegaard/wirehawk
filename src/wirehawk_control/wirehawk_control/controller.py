@@ -33,7 +33,8 @@ class CDPRController:
                  EA, mass, fk_gain, max_cable_speed, max_cable_accel,
                  slack_threshold=0.02, cable_correction_gain=0.3, cable_correction_clip=2.0,
                  retighten_torque_low=60.0, retighten_torque_high=130.0,
-                 retighten_step=0.005, retighten_max_ticks=500):
+                 retighten_step=0.005, retighten_max_ticks=500,
+                 relief_torque_high=130.0, relief_step=0.005):
         self.kinematics = CDPRKinematics(np.asarray(anchors, dtype=float))
         self.start_pos = np.asarray(start_pos, dtype=float)
         self.ws_min = np.asarray(ws_min, dtype=float)
@@ -57,6 +58,8 @@ class CDPRController:
         self.retighten_max_ticks = int(retighten_max_ticks)       # timeout (ticks)
         self.retighten_active = False
         self.retighten_ticks = 0
+        self.relief_torque_high = float(relief_torque_high)       # |0x6077| above = over-tight -> wind out
+        self.relief_step = float(relief_step)                     # m/tick wind-out during relief
 
         self.target_pos = np.clip(self.start_pos, self.ws_min, self.ws_max)
         self.target_vel = np.zeros(3, dtype=float)
@@ -297,6 +300,19 @@ class CDPRController:
         #    cable correction (tension maintenance).
         L_ff = self.kinematics.compute_commanded_lengths(self.target_pos)
         L_d = np.clip(L_ff + self.L_integral + self.L_corr, 0.05, 60.0)
+
+        # 7b. Soft over-tension relief (one-sided force limit): an over-tight
+        # cable may only wind OUT, never in — overrides the position/tension
+        # command when |0x6077| exceeds the relief threshold, so the cable
+        # relaxes before the bridge's max_torque hard fault. Wind-out only =>
+        # safe (it can only reduce tension). Continuous, so it catches
+        # over-tension as it builds. Runs in both TENSIONED and ACTIVE.
+        if measured_torque is not None:
+            over = np.abs(np.asarray(measured_torque, dtype=float)) > self.relief_torque_high
+            if np.any(over):
+                dL = L_d - self.command_lengths
+                dL = np.where(over, np.maximum(dL, self.relief_step), dL)
+                L_d = self.command_lengths + dL
 
         # 8. Commanded free spans, with a per-cable speed clamp so the commanded
         #    drum rate never exceeds the task cable-speed limit. The real bridge

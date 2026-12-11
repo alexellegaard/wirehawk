@@ -128,6 +128,18 @@ class TestController(unittest.TestCase):
         ok, _ = c.request_retighten()
         self.assertFalse(ok, "retighten must be refused in STOPPED")
 
+    def test_relief_winds_out_over_tight_cable(self):
+        c = make_controller()
+        c.set_state(ControllerState.TENSIONED)
+        dt = 1.0 / 50.0
+        for _ in range(5):
+            c.step(dt, c.command_lengths)
+        torque = np.array([100.0, 200.0, 100.0, 100.0])  # cable 2 (index 1) over-tight
+        L_before = c.command_lengths.copy()
+        c.step(dt, c.command_lengths, measured_torque=torque)
+        self.assertGreater(c.command_lengths[1], L_before[1],
+                           "over-tight cable must wind out (relief)")
+
 
 if __name__ == '__main__':
     unittest.main()

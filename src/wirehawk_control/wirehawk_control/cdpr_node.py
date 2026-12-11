@@ -54,6 +54,8 @@ class CDPRNode(Node):
         self.declare_parameter('retighten_torque_high', 130.0)
         self.declare_parameter('retighten_step', 0.005)
         self.declare_parameter('retighten_max_ticks', 500)
+        self.declare_parameter('relief_torque_high', 130.0)
+        self.declare_parameter('relief_step', 0.005)
         # Startup-race guard: publish nothing until the first valid feedback
         # arrives (set True for backend:=real). False for the sim, whose bridge
         # only echoes commands and would otherwise deadlock.
@@ -92,6 +94,8 @@ class CDPRNode(Node):
             retighten_torque_high=float(self.get_parameter('retighten_torque_high').value),
             retighten_step=float(self.get_parameter('retighten_step').value),
             retighten_max_ticks=int(self.get_parameter('retighten_max_ticks').value),
+            relief_torque_high=float(self.get_parameter('relief_torque_high').value),
+            relief_step=float(self.get_parameter('relief_step').value),
         )
 
         self.last_cmd_time = self.get_clock().now()

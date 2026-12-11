@@ -39,6 +39,8 @@ cdpr_node:
     retighten_torque_high: 130.0   # |0x6077| above = over-tight -> wind out (below max_torque 150)
     retighten_step: 0.005          # [m/tick] wind in/out per retighten tick (~0.25 m/s @ 50 Hz)
     retighten_max_ticks: 500       # timeout (10 s @ 50 Hz)
+    relief_torque_high: 130.0      # |0x6077| above = over-tight -> wind out (soft force limit, below max_torque 150)
+    relief_step: 0.005             # [m/tick] wind-out per relief tick (~0.25 m/s @ 50 Hz)
 
 trajectory_planner:
   ros__parameters:
