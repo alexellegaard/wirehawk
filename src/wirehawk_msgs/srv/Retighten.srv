@@ -1,0 +1,6 @@
+# One-shot re-tauten: wind in slack cables (|0x6077| below low), wind out
+# over-tight cables (above high), until all four sit in the band or timeout.
+# Accepted from TENSIONED only.
+---
+bool success       # true if the retighten was started
+string message     # refusal reason or status

@@ -4,7 +4,7 @@ from rclpy.node import Node
 from geometry_msgs.msg import Twist, PoseStamped
 from std_msgs.msg import Float64MultiArray, UInt32, UInt8
 from wirehawk_msgs.msg import MotorCommand, MotorState
-from wirehawk_msgs.srv import SetControllerState
+from wirehawk_msgs.srv import SetControllerState, Retighten
 
 from wirehawk_control.controller import CDPRController, ControllerState
 
@@ -50,6 +50,10 @@ class CDPRNode(Node):
         self.declare_parameter('slack_threshold', 0.02)
         self.declare_parameter('cable_correction_gain', 0.3)
         self.declare_parameter('cable_correction_clip', 2.0)
+        self.declare_parameter('retighten_torque_low', 60.0)
+        self.declare_parameter('retighten_torque_high', 130.0)
+        self.declare_parameter('retighten_step', 0.005)
+        self.declare_parameter('retighten_max_ticks', 500)
         # Startup-race guard: publish nothing until the first valid feedback
         # arrives (set True for backend:=real). False for the sim, whose bridge
         # only echoes commands and would otherwise deadlock.
@@ -84,12 +88,17 @@ class CDPRNode(Node):
             cable_correction_gain=float(self.get_parameter('cable_correction_gain').value),
             cable_correction_clip=float(self.get_parameter('cable_correction_clip').value),
             slack_threshold=float(self.get_parameter('slack_threshold').value),
+            retighten_torque_low=float(self.get_parameter('retighten_torque_low').value),
+            retighten_torque_high=float(self.get_parameter('retighten_torque_high').value),
+            retighten_step=float(self.get_parameter('retighten_step').value),
+            retighten_max_ticks=int(self.get_parameter('retighten_max_ticks').value),
         )
 
         self.last_cmd_time = self.get_clock().now()
         self.measured_lengths = None      # None until the first state/motors arrives
         self.feedback_invalid = False     # True while readback has negative free span (bridge zero/mast_run mismatch)
         self.last_state_time = None
+        self.measured_torque = None        # |0x6077| from the latest MotorState (0.1% rated)
 
         # --- backend interface (relative names so they can be remapped) ---
         self.cmd_pub = self.create_publisher(MotorCommand, 'cmd/motors', 10)
@@ -110,6 +119,7 @@ class CDPRNode(Node):
         # Run-state service (terminal + GUI call the same interface) and a state
         # topic so the GUI can show the current state.
         self.set_state_srv = self.create_service(SetControllerState, '~/set_state', self.set_state_cb)
+        self.retighten_srv = self.create_service(Retighten, '~/retighten', self.retighten_cb)
         self.state_pub = self.create_publisher(UInt8, '/cdpr_node/state', 10)
 
         self.timer = self.create_timer(self.dt, self.timer_callback)
@@ -143,6 +153,13 @@ class CDPRNode(Node):
         self.get_logger().info(f"set_state -> {self.controller.state.name}")
         return response
 
+    def retighten_cb(self, request, response):
+        ok, msg = self.controller.request_retighten()
+        response.success = ok
+        response.message = msg
+        self.get_logger().info(f"retighten -> {msg}")
+        return response
+
     def schema_cb(self, msg):
         if msg.data != SCHEMA_VERSION and not self.schema_mismatch:
             self.get_logger().fatal(
@@ -171,6 +188,7 @@ class CDPRNode(Node):
             self.last_state_time = self.get_clock().now()
             return
         self.measured_lengths = lengths + self.tcp_attachment_length
+        self.measured_torque = np.asarray(msg.torque, dtype=float) if msg.torque else None
         self.feedback_invalid = False
         self.last_state_time = self.get_clock().now()
 
@@ -197,7 +215,7 @@ class CDPRNode(Node):
         if (now - self.last_cmd_time).nanoseconds / 1e9 > self.cmd_timeout:
             self.controller.stop()
 
-        lengths = self.controller.step(self.dt, self.measured_lengths)
+        lengths = self.controller.step(self.dt, self.measured_lengths, self.measured_torque)
 
         # STOPPED: publish nothing — the bridge holds the last target and the
         # motors stay put. (step() still ran so the FK keeps updating for the GUI.)

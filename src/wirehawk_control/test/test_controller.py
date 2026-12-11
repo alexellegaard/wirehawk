@@ -104,6 +104,30 @@ class TestController(unittest.TestCase):
         self.assertEqual(c.state, ControllerState.ACTIVE)
         self.assertFalse(c.set_state(99))  # invalid state value
 
+    def test_retighten_winds_slack_in_and_tight_out(self):
+        c = make_controller()
+        c.set_state(ControllerState.TENSIONED)
+        dt = 1.0 / 50.0
+        for _ in range(5):
+            c.step(dt, c.command_lengths)
+        ok, _ = c.request_retighten()
+        self.assertTrue(ok, "retighten must be accepted in TENSIONED")
+        self.assertTrue(c.retighten_active)
+        torque = np.array([10.0, 200.0, 100.0, 100.0])
+        L_before = c.command_lengths.copy()
+        c.step(dt, c.command_lengths, measured_torque=torque)
+        self.assertLess(c.command_lengths[0], L_before[0], "slack cable must wind in (shorten)")
+        self.assertGreater(c.command_lengths[1], L_before[1], "over-tight cable must wind out (lengthen)")
+        self.assertEqual(c.command_lengths[2], L_before[2], "in-band cable must hold")
+
+    def test_retighten_refused_outside_tensioned(self):
+        c = make_controller()  # starts ACTIVE
+        ok, _ = c.request_retighten()
+        self.assertFalse(ok, "retighten must be refused in ACTIVE")
+        c.set_state(ControllerState.STOPPED)
+        ok, _ = c.request_retighten()
+        self.assertFalse(ok, "retighten must be refused in STOPPED")
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -35,6 +35,10 @@ cdpr_node:
     slack_threshold: 0.5         # [m] FK consistency gate: |residual| norm below this = all taut
     cable_correction_gain: 0.3     # [1/s] tension-maintenance gain (time constant ~3 s)
     cable_correction_clip: 2.0     # [m] anti-windup bound on the integrated cable correction
+    retighten_torque_low: 60.0     # |0x6077| below = slack -> wind in (0.1% rated; 100 = taut)
+    retighten_torque_high: 130.0   # |0x6077| above = over-tight -> wind out (below max_torque 150)
+    retighten_step: 0.005          # [m/tick] wind in/out per retighten tick (~0.25 m/s @ 50 Hz)
+    retighten_max_ticks: 500       # timeout (10 s @ 50 Hz)
 
 trajectory_planner:
   ros__parameters:

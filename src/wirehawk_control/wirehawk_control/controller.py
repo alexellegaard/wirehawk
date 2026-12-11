@@ -31,7 +31,9 @@ class ControllerState(Enum):
 class CDPRController:
     def __init__(self, anchors, start_pos, ws_min, ws_max, max_speed, max_accel, max_decel,
                  EA, mass, fk_gain, max_cable_speed, max_cable_accel,
-                 slack_threshold=0.02, cable_correction_gain=0.3, cable_correction_clip=2.0):
+                 slack_threshold=0.02, cable_correction_gain=0.3, cable_correction_clip=2.0,
+                 retighten_torque_low=60.0, retighten_torque_high=130.0,
+                 retighten_step=0.005, retighten_max_ticks=500):
         self.kinematics = CDPRKinematics(np.asarray(anchors, dtype=float))
         self.start_pos = np.asarray(start_pos, dtype=float)
         self.ws_min = np.asarray(ws_min, dtype=float)
@@ -49,6 +51,12 @@ class CDPRController:
         self.slack_threshold = float(slack_threshold)           # m: FK consistency threshold (residual norm)
         self.cable_correction_gain = float(cable_correction_gain)  # 1/s: tension-maintenance gain
         self.cable_correction_clip = float(cable_correction_clip)  # m: anti-windup bound
+        self.retighten_torque_low = float(retighten_torque_low)   # |0x6077| below = slack -> wind in
+        self.retighten_torque_high = float(retighten_torque_high) # |0x6077| above = over-tight -> wind out
+        self.retighten_step = float(retighten_step)               # m/tick wind in/out during retighten
+        self.retighten_max_ticks = int(retighten_max_ticks)       # timeout (ticks)
+        self.retighten_active = False
+        self.retighten_ticks = 0
 
         self.target_pos = np.clip(self.start_pos, self.ws_min, self.ws_max)
         self.target_vel = np.zeros(3, dtype=float)
@@ -105,10 +113,28 @@ class CDPRController:
         elif state == ControllerState.ACTIVE:
             # Resume from the actual pose (no jump) before accepting /cmd_vel.
             self.target_pos = self.P_est.copy()
+        # Leaving TENSIONED cancels any in-flight retighten (it's TENSIONED-only).
+        if state != ControllerState.TENSIONED:
+            self.retighten_active = False
         self.state = state
         return True
 
-    def step(self, dt: float, measured_lengths) -> np.ndarray:
+    def request_retighten(self):
+        """Start a one-shot re-tauten. Returns (accepted: bool, message: str).
+
+        Only from TENSIONED (position control off, node publishes): re-tautening
+        winds cables in/out, which is motion — STOPPED must keep holding, and
+        ACTIVE would fight a mid-trajectory position command.
+        """
+        if self.retighten_active:
+            return False, "retighten already running"
+        if self.state != ControllerState.TENSIONED:
+            return False, "retighten requires TENSIONED (position control off)"
+        self.retighten_active = True
+        self.retighten_ticks = 0
+        return True, "retighten started"
+
+    def step(self, dt: float, measured_lengths, measured_torque=None) -> np.ndarray:
         """Advance one control step; returns the commanded free-span lengths [m].
 
         measured_lengths: float array of per-winch free spans (anchor->TCP), or
@@ -205,6 +231,12 @@ class CDPRController:
             self.command_vel = np.zeros(self.kinematics.num_cables, dtype=float)
             return self.command_lengths
 
+        # Retighten (one-shot re-tauten): purely torque-based, so it runs BEFORE
+        # the FK-convergence gate — re-tautening is exactly what you need when
+        # the FK can't find a pose (cables sagged). Overrides the normal control.
+        if self.retighten_active:
+            return self._retighten_step(dt, measured_torque)
+
         # Hold the winches whenever the FK is invalid (unphysical pose) — at
         # startup OR after the lengths drift post-latch. Without this, the
         # feedforward IK(target_pos) keeps driving the cables toward a phantom
@@ -282,6 +314,29 @@ class CDPRController:
             self.command_vel *= self.max_cable_speed / max_v
         self.command_was_clamped = accel_clamped | speed_clamped
         self.command_lengths = self.command_lengths + self.command_vel * dt
+        return self.command_lengths
+
+    def _retighten_step(self, dt: float, measured_torque) -> np.ndarray:
+        """One tick of the re-tauten procedure: wind slack cables in and over-tight
+        cables out by a fixed step, hold in-band cables. Purely torque-based (no
+        FK) so it works even when the FK is unconverged. Auto-clears when all
+        cables are in band or the timeout expires."""
+        L = self.command_lengths.copy()
+        if measured_torque is not None:
+            tau = np.abs(np.asarray(measured_torque, dtype=float))
+            step = self.retighten_step
+            L = L + np.where(tau < self.retighten_torque_low, -step,
+                             np.where(tau > self.retighten_torque_high, step, 0.0))
+        self.command_lengths = np.clip(L, 0.05, 60.0)
+        self.command_vel = np.zeros(self.kinematics.num_cables, dtype=float)
+        self.retighten_ticks += 1
+        done = measured_torque is not None and np.all(
+            (np.abs(np.asarray(measured_torque, dtype=float)) >= self.retighten_torque_low) &
+            (np.abs(np.asarray(measured_torque, dtype=float)) <= self.retighten_torque_high))
+        if done or self.retighten_ticks >= self.retighten_max_ticks:
+            self.retighten_active = False
+            reason = "all cables in band" if done else "timeout"
+            print(f"[wirehawk] retighten finished ({reason})", flush=True)
         return self.command_lengths
 
     def snapshot(self) -> dict:
