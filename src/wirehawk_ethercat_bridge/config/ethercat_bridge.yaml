@@ -20,10 +20,10 @@ ethercat_bridge:
     pos_feedback_gain: 20.0      # 1/s: position drift correction on top of the interpolator's velocity
                                  # feedforward. Feedforward = d(cmd)/dt at the 100 Hz command rate; this
                                  # small term closes residual position drift without the sawtooth.
-    gear_ratio: [1.058, 1.058, 1.058, 1.058]  # per-motor calibration scale (slave order 0=mast1..3=mast4).
-                                 # Base 1.058 = global fit with rope 1.9 mm. mast2/mast4 respooled 2026-12-09 and reset
-                                 # to baseline — re-verify via laser (FIELD_COMMISSIONING.md step 8) and re-fit if still off.
-                                 # Verify electronic-gear SDO.
+    gear_ratio: [1.058, 1.075, 1.058, 1.079]  # per-motor calibration scale (slave order 0=mast1..3=mast4).
+                                 # Base 1.058 = global fit with rope 1.9 mm. mast2/mast4 respooled 2026-12-09 and
+                                 # re-fit from laser (respool changed their effective drum diameter): mast2 1.075
+                                 # (+24 cm too long at 1.058), mast4 1.079 (+36 cm). Verify electronic-gear SDO.
     mast_run: 3.0                # winch-drum -> top-pulley cable [m]. The fixed cable that is always out,
                                  # independent of the TCP. The bridge subtracts it, so it publishes the free
                                  # span (anchor/pulley -> TCP), never the total paid-out length.
@@ -48,10 +48,11 @@ ethercat_bridge:
     max_following_error: 1000000 # counts (~0.48 m): watchdog. If a drive's actual position strays this far from its
                                  # commanded target, the bridge disables ALL motors and latches until restart.
                                  # 0 = disabled.
-    max_torque: 250              # torque watchdog (0.1% rated: 1000 = 100% rated). If any drive's |0x6077| exceeds
+    max_torque: 150              # torque watchdog (0.1% rated: 1000 = 100% rated). If any drive's |0x6077| exceeds
                                  # this, disable ALL motors + latch until restart. 0 = disabled.
                                  # TUNE: below the spring's yield (which let go at ~450) so the bridge faults
-                                 # before the springs permanently deform. Above the ~100 taut torque.
+                                 # before the springs permanently deform. Above the ~100 taut torque. Lowered
+                                 # from 250 after the gear-error over-tension stretched the springs.
     pre_tension_torque: 100      # absolute |0x6077| torque (0.1% rated) that marks a cable taut. 0 = skip pre-tension.
                                  # TUNE: the taut (mass-suspended) torque — 35 left cables barely taut.
     pre_tension_step: 100        # counts/cycle wound in during pre-tension = wind-in VELOCITY of
