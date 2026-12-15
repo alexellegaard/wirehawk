@@ -16,6 +16,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/BirdTarget.msg"
   "srv/SetControllerState.srv"
   "srv/Retighten.srv"
+  "srv/JogMotor.srv"
   DEPENDENCIES std_msgs geometry_msgs
 )
 

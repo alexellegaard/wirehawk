@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Wirehawk GUI — Phase 1: read-only monitoring dashboard.
+"""Wirehawk GUI — command-side dashboard.
 
-Subscribes to the topics the bridge + controller already publish and shows live
-free-span, torque, FK pose, convergence flag and cable tensions. Purely
-read-only: it never publishes or commands anything, so it cannot move the robot.
+Monitors bridge + controller topics and, on top of the read-only view, commands:
+  - retighten (one-shot re-tauten)
+  - waypoint (goal_pose -> trajectory_planner -> /cmd_vel)
+  - cartesian velocity (WASD + hold buttons -> /cmd_vel)
+  - individual motor jog (placeholder -> future /bridge/jog_motor)
 
 Run (ROS2 Jazzy + workspace sourced, GUI venv):
     source /opt/ros/jazzy/setup.bash
     source ~/wirehawk/install/setup.bash
     ~/wirehawk/.venv-gui/bin/python3 src/gui/app.py
 
-Then open http://localhost:8080 — or http://<laptop-ip>:8080 from a phone on
-the same network while you're at the mast.
+Then open http://localhost:8080 — or http://<laptop-ip>:8080 from a phone.
 """
 import json
 import queue
@@ -21,14 +22,25 @@ from dataclasses import dataclass, field
 
 import rclpy
 from rclpy.node import Node
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import PoseStamped, Twist
 from std_msgs.msg import Float64MultiArray, UInt8
 from wirehawk_msgs.msg import MotorState
-from wirehawk_msgs.srv import SetControllerState
+from wirehawk_msgs.srv import SetControllerState, Retighten, JogMotor
 
 from nicegui import ui
 
 NUM = 4  # cables / masts
+
+# WASD (+ Q/E for z) -> task-space velocity direction, field frame
+# (+x = right, +y = up, +z = lift).
+KEY_VEL = {
+    'w': (0, 1, 0),
+    's': (0, -1, 0),
+    'a': (-1, 0, 0),
+    'd': (1, 0, 0),
+    'q': (0, 0, 1),
+    'e': (0, 0, -1),
+}
 
 
 @dataclass
@@ -42,41 +54,117 @@ class S:
     err: list = field(default_factory=lambda: [0.0, 0.0, 0.0])
     n_motor: int = 0
     n_diag: int = 0
-    controller_state: int = 0   # 0=STOPPED, 1=TENSIONED, 2=ACTIVE (from /cdpr_node/state)
-    raw_position: list = field(default_factory=lambda: [0] * NUM)   # raw 0x6064 counts (0 if sim)
+    controller_state: int = 0
+    raw_position: list = field(default_factory=lambda: [0] * NUM)
+    # command side
+    cmd_mode: str = 'velocity'              # 'velocity' | 'waypoint'
+    desired_vel: list = field(default_factory=lambda: [0.0, 0.0, 0.0])
+    vel_mag: float = 0.1                    # m/s per held direction
+    retighten_feedback: str = ''
+    jog_feedback: str = ''
 
 
 state = S()
-state_requests = queue.Queue()   # UI -> ROS thread: requested run-state (int)
+held = set()                          # currently held velocity keys (W/A/S/D/Q/E)
+
+state_requests = queue.Queue()         # UI -> ROS: run-state (int)
+retighten_requests = queue.Queue()     # UI -> ROS: trigger retighten
+jog_requests = queue.Queue()           # UI -> ROS: (motor, direction, distance_m)
+goal_requests = queue.Queue()          # UI -> ROS: (x, y, z) waypoint, or None = cancel
 
 
 def copy_counts():
-    """Copy the four raw encoder counts to the clipboard."""
     payload = json.dumps(state.raw_position)
     ui.run_javascript(f'navigator.clipboard.writeText({json.dumps(payload)})')
 
 
+def recompute_vel():
+    v = [0.0, 0.0, 0.0]
+    for k in held:
+        dv = KEY_VEL[k]
+        v = [v[i] + dv[i] for i in range(3)]
+    state.desired_vel = [c * state.vel_mag for c in v]
+
+
+def press(k):
+    if state.cmd_mode != 'velocity':
+        return
+    held.add(k)
+    recompute_vel()
+
+
+def release(k):
+    if state.cmd_mode != 'velocity':
+        return
+    held.discard(k)
+    recompute_vel()
+
+
+def stop_all():
+    held.clear()
+    recompute_vel()
+
+
+def handle_key(e):
+    k = (e.key or '').lower()
+    if k not in KEY_VEL:
+        return
+    if e.action.keydown:
+        press(k)
+    elif e.action.keyup:
+        release(k)
+
+
 class Monitor(Node):
-    """Read-only subscriber to the topics the bridge and controller already emit."""
+    """Subscribes to bridge/controller topics and exposes command services/pubs."""
 
     def __init__(self):
         super().__init__('wirehawk_gui')
+        # read-only subscriptions
         self.create_subscription(MotorState, 'state/motors', self.on_motor, 10)
         self.create_subscription(PoseStamped, '/cdpr/current_pose', self.on_pose, 10)
         self.create_subscription(Float64MultiArray, '/cdpr/diagnostic', self.on_diag, 10)
         self.create_subscription(UInt8, '/cdpr_node/state', self.on_state, 10)
+        # service clients
         self.state_client = self.create_client(SetControllerState, '/cdpr_node/set_state')
+        self.retighten_client = self.create_client(Retighten, '/cdpr_node/retighten')
+        self.jog_client = self.create_client(JogMotor, '/bridge/jog_motor')
+        # command publishers
+        self.goal_pub = self.create_publisher(PoseStamped, '/goal_pose', 10)
+        self.vel_pub = self.create_publisher(Twist, '/cmd_vel', 10)
+        # timers
         self.create_timer(0.1, self.process_state_requests)
+        self.create_timer(0.1, self.process_retighten_requests)
+        self.create_timer(0.1, self.process_jog_requests)
+        self.create_timer(0.1, self.process_goal_requests)
+        self.create_timer(0.05, self.publish_velocity)
 
-    def on_state(self, msg: UInt8):
+    def on_state(self, msg):
         state.controller_state = msg.data
+
+    def on_motor(self, m):
+        state.free_span = list(m.position)
+        state.target = list(m.target)
+        state.torque = [float(t) for t in m.torque]
+        state.raw_position = list(m.raw_position) if len(m.raw_position) >= NUM else [0] * NUM
+        state.n_motor += 1
+
+    def on_pose(self, p):
+        state.pose = [p.pose.position.x, p.pose.position.y, p.pose.position.z]
+
+    def on_diag(self, d):
+        v = list(d.data)
+        if len(v) >= 22:
+            state.err = v[10:13]
+            state.fk_ok = v[13] > 0.5
+            state.tensions = v[14:18]
+            state.n_diag += 1
+
+    # --- request processors (ROS thread only; the UI just queues) ---
 
     def process_state_requests(self):
         while not state_requests.empty():
-            try:
-                wanted = state_requests.get_nowait()
-            except queue.Empty:
-                break
+            wanted = state_requests.get_nowait()
             if not self.state_client.wait_for_service(timeout_sec=0.5):
                 self.get_logger().warn('set_state service not available')
                 continue
@@ -84,25 +172,66 @@ class Monitor(Node):
             req.state = wanted
             self.state_client.call_async(req)
 
-    def on_motor(self, m: MotorState):
-        state.free_span = list(m.position)
-        state.target = list(m.target)
-        state.torque = [float(t) for t in m.torque]
-        # raw 0x6064 counts: real bridge fills them, sim leaves empty -> 0
-        state.raw_position = list(m.raw_position) if len(m.raw_position) >= NUM else [0] * NUM
-        state.n_motor += 1
+    def process_retighten_requests(self):
+        while not retighten_requests.empty():
+            retighten_requests.get_nowait()
+            if not self.retighten_client.wait_for_service(timeout_sec=0.5):
+                state.retighten_feedback = 'retighten service not available'
+                continue
+            fut = self.retighten_client.call_async(Retighten.Request())
+            fut.add_done_callback(self._on_retighten_done)
 
-    def on_pose(self, p: PoseStamped):
-        state.pose = [p.pose.position.x, p.pose.position.y, p.pose.position.z]
+    def _on_retighten_done(self, fut):
+        try:
+            state.retighten_feedback = fut.result().message
+        except Exception as e:
+            state.retighten_feedback = f'retighten call failed: {e}'
 
-    def on_diag(self, d: Float64MultiArray):
-        v = list(d.data)
-        # cdpr_node.py layout: P_est(3) target(3) L_integral(4) err(3) fk(1) tensions(4) L_m(4)
-        if len(v) >= 22:
-            state.err = v[10:13]
-            state.fk_ok = v[13] > 0.5
-            state.tensions = v[14:18]
-            state.n_diag += 1
+    def process_jog_requests(self):
+        while not jog_requests.empty():
+            motor, direction, distance = jog_requests.get_nowait()
+            if not self.jog_client.wait_for_service(timeout_sec=0.5):
+                state.jog_feedback = (
+                    f'motor {motor}: jog service not available (bridge not updated yet)')
+                continue
+            req = JogMotor.Request()
+            req.motor = motor
+            req.direction = direction
+            req.distance_m = distance
+            req.speed_mps = 0.05
+            fut = self.jog_client.call_async(req)
+            fut.add_done_callback(self._on_jog_done)
+
+    def _on_jog_done(self, fut):
+        try:
+            state.jog_feedback = fut.result().message
+        except Exception as e:
+            state.jog_feedback = f'jog call failed: {e}'
+
+    def process_goal_requests(self):
+        while not goal_requests.empty():
+            goal = goal_requests.get_nowait()
+            msg = PoseStamped()
+            msg.header.frame_id = 'world'
+            if goal is None:  # cancel = hold current pose (stops the planner)
+                msg.pose.position.x = float(state.pose[0])
+                msg.pose.position.y = float(state.pose[1])
+                msg.pose.position.z = float(state.pose[2])
+            else:
+                msg.pose.position.x = float(goal[0])
+                msg.pose.position.y = float(goal[1])
+                msg.pose.position.z = float(goal[2])
+            self.goal_pub.publish(msg)
+
+    def publish_velocity(self):
+        # Velocity mode owns /cmd_vel; waypoint mode leaves it to the planner.
+        if state.cmd_mode != 'velocity':
+            return
+        msg = Twist()
+        msg.linear.x = float(state.desired_vel[0])
+        msg.linear.y = float(state.desired_vel[1])
+        msg.linear.z = float(state.desired_vel[2])
+        self.vel_pub.publish(msg)
 
 
 def ros_spin():
@@ -115,6 +244,16 @@ def ros_spin():
     finally:
         node.destroy_node()
         rclpy.shutdown()
+
+
+def vel_button(label, key):
+    b = ui.button(label, color='grey')
+    b.on('mousedown', lambda: press(key))
+    b.on('mouseup', lambda: release(key))
+    b.on('mouseleave', lambda: release(key))
+    b.on('touchstart', lambda: press(key))
+    b.on('touchend', lambda: release(key))
+    return b
 
 
 @ui.page('/')
@@ -133,6 +272,71 @@ def index():
             ui.button('STOPPED', on_click=lambda: state_requests.put(0), color='red')
             ui.button('TENSIONED', on_click=lambda: state_requests.put(1), color='amber')
             ui.button('ACTIVE', on_click=lambda: state_requests.put(2), color='green')
+            ui.button('Retighten', on_click=lambda: retighten_requests.put(True), color='purple')
+        ret_fb = ui.label('')
+
+    # --- command card: velocity vs waypoint (mutually exclusive) ---
+    with ui.card().classes('w-full'):
+        ui.label('Command').classes('text-lg font-semibold')
+        with ui.row().classes('items-center gap-3'):
+            mode_badge = ui.badge('VELOCITY', color='green')
+            ui.button('Velocity', on_click=lambda: set_mode('velocity'))
+            ui.button('Waypoint', on_click=lambda: set_mode('waypoint'))
+
+        def set_mode(m):
+            state.cmd_mode = m
+            mode_badge.text = m.upper()
+            mode_badge.color = 'green' if m == 'velocity' else 'blue'
+            if m == 'velocity':
+                stop_all()
+                goal_requests.put(None)  # cancel any running planner
+
+        def set_vel_mag(e):
+            state.vel_mag = float(e.value)
+            recompute_vel()
+
+        with ui.row().classes('items-center gap-2'):
+            ui.label('speed (m/s)').classes('text-sm')
+            ui.number(value=0.1, min=0.01, max=0.2, step=0.01,
+                      format='%.2f', on_change=set_vel_mag)
+
+        ui.label('Velocity — hold a button or use WASD '
+                 '(W=+y S=-y A=-x D=+x Q=+z E=-z)').classes('text-xs text-grey-7')
+        with ui.row().classes('gap-1'):
+            vel_button('+x', 'd')
+            vel_button('-x', 'a')
+            vel_button('+y', 'w')
+            vel_button('-y', 's')
+            vel_button('+z', 'q')
+            vel_button('-z', 'e')
+            ui.button('STOP', on_click=stop_all, color='red')
+
+        ui.label('Waypoint (x/y/z)').classes('text-xs text-grey-7')
+        with ui.row().classes('items-center gap-2'):
+            ui.label('x').classes('text-sm'); wp_x = ui.number(value=0.0, format='%.2f')
+            ui.label('y').classes('text-sm'); wp_y = ui.number(value=0.0, format='%.2f')
+            ui.label('z').classes('text-sm'); wp_z = ui.number(value=1.2, format='%.2f')
+            ui.button('Go', on_click=lambda: send_waypoint(), color='blue')
+
+        def send_waypoint():
+            set_mode('waypoint')
+            goal_requests.put((float(wp_x.value), float(wp_y.value), float(wp_z.value)))
+
+    # --- motor jog card (placeholder -> future /bridge/jog_motor) ---
+    with ui.card().classes('w-full'):
+        ui.label('Motor jog (system inactive)').classes('text-lg font-semibold')
+        with ui.row().classes('items-center gap-2'):
+            ui.label('distance (m)').classes('text-sm')
+            jog_dist = ui.number(value=0.1, min=0.001, max=5.0, step=0.01, format='%.3f')
+        with ui.row().classes('gap-2'):
+            for m in range(1, NUM + 1):
+                ui.button(f'M{m} In',
+                          on_click=lambda m=m: jog_requests.put((m, -1, float(jog_dist.value))),
+                          color='orange')
+                ui.button(f'M{m} Out',
+                          on_click=lambda m=m: jog_requests.put((m, 1, float(jog_dist.value))),
+                          color='teal')
+        jog_fb = ui.label('')
 
     with ui.card().classes('w-full'):
         ui.label('Free-span (m)').classes('text-lg font-semibold')
@@ -180,8 +384,11 @@ def index():
         for i in range(3):
             pose_lbl[i].text = f"{'xyz'[i]} {state.pose[i]:.3f}"
         fs_plot.push([t], [[state.free_span[i]] for i in range(NUM)])
+        ret_fb.text = state.retighten_feedback or ''
+        jog_fb.text = state.jog_feedback or ''
 
     ui.timer(0.5, tick)
+    ui.keyboard(on_key=handle_key, repeating=False)
 
 
 def main():
