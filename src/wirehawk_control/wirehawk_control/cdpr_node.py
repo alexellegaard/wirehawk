@@ -4,7 +4,7 @@ from rclpy.node import Node
 from geometry_msgs.msg import Twist, PoseStamped
 from std_msgs.msg import Float64MultiArray, UInt32, UInt8
 from wirehawk_msgs.msg import MotorCommand, MotorState
-from wirehawk_msgs.srv import SetControllerState, Retighten
+from wirehawk_msgs.srv import SetControllerState, Retighten, SetZLock
 
 from wirehawk_control.controller import CDPRController, ControllerState
 
@@ -124,6 +124,7 @@ class CDPRNode(Node):
         # topic so the GUI can show the current state.
         self.set_state_srv = self.create_service(SetControllerState, '~/set_state', self.set_state_cb)
         self.retighten_srv = self.create_service(Retighten, '~/retighten', self.retighten_cb)
+        self.zlock_srv = self.create_service(SetZLock, '~/set_z_lock', self.set_z_lock_cb)
         self.state_pub = self.create_publisher(UInt8, '/cdpr_node/state', 10)
 
         self.timer = self.create_timer(self.dt, self.timer_callback)
@@ -162,6 +163,13 @@ class CDPRNode(Node):
         response.success = ok
         response.message = msg
         self.get_logger().info(f"retighten -> {msg}")
+        return response
+
+    def set_z_lock_cb(self, request, response):
+        ok, msg = self.controller.set_z_lock(request.enable, request.z, request.use_current)
+        response.success = ok
+        response.message = msg
+        self.get_logger().info(f"z-lock -> {msg}")
         return response
 
     def schema_cb(self, msg):

@@ -1,0 +1,7 @@
+# Toggle the z-lock: 2D FK (z fixed, only x/y estimated) vs 3D FK.
+bool enable          # true = lock z, false = unlock (3D FK)
+float64 z            # explicit height to lock to (ignored if use_current is true)
+bool use_current     # true = lock to the current FK z estimate
+---
+bool success
+string message

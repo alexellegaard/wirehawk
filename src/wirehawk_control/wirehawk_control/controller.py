@@ -58,6 +58,7 @@ class CDPRController:
         self.retighten_max_ticks = int(retighten_max_ticks)       # timeout (ticks)
         self.retighten_active = False
         self.retighten_ticks = 0
+        self.z_locked = None              # None = 3D FK; float = z-lock (2D FK at this height)
         self.relief_torque_high = float(relief_torque_high)       # |0x6077| above = over-tight -> wind out
         self.relief_step = float(relief_step)                     # m/tick wind-out during relief
 
@@ -93,6 +94,8 @@ class CDPRController:
         if self.state != ControllerState.ACTIVE:
             return
         v = np.asarray(v, dtype=float)
+        if self.z_locked is not None:
+            v[2] = 0.0   # z is locked: ignore z-velocity
         self.target_vel = np.clip(v, -self.max_speed, self.max_speed)
 
     def stop(self) -> None:
@@ -136,6 +139,26 @@ class CDPRController:
         self.retighten_active = True
         self.retighten_ticks = 0
         return True, "retighten started"
+
+    def set_z_lock(self, enable, z=None, use_current=False):
+        """Toggle the z-lock (2D FK with z fixed). Returns (accepted, message).
+
+        enable=True + use_current=True  -> lock to the current FK z.
+        enable=True + use_current=False -> lock to the explicit `z`.
+        enable=False                     -> unlock (3D FK).
+        """
+        if not enable:
+            if self.z_locked is not None:
+                self.z_locked = None
+                self.target_pos[2] = self.P_est[2]  # re-latch z (no jump)
+            return True, "z-lock disabled (3D FK)"
+        if use_current:
+            z = float(self.P_est[2])
+        if z is None:
+            return False, "z-lock needs an explicit z or use_current"
+        self.z_locked = float(z)
+        self.target_pos[2] = float(z)   # hold the z target at the locked height
+        return True, f"z-lock enabled at z={float(z):.3f} m"
 
     def step(self, dt: float, measured_lengths, measured_torque=None) -> np.ndarray:
         """Advance one control step; returns the commanded free-span lengths [m].
@@ -185,8 +208,13 @@ class CDPRController:
         #    two ticks ago) and selects among all taut-count hypotheses.
         P_prev = self.P_est
         P_prev2 = self.P_est_prev2
-        self.P_est, self.fk_converged, self.n_taut, self.taut_mask = self.kinematics.forward_kinematics(
-            self.L_m, P_prev, P_prev2, self.slack_threshold, self.n_taut, self.taut_mask)
+        if self.z_locked is not None:
+            self.P_est, self.fk_converged, self.n_taut, self.taut_mask = self.kinematics.forward_kinematics_2d(
+                self.L_m, self.z_locked, P_prev, P_prev2,
+                self.slack_threshold, self.n_taut, self.taut_mask)
+        else:
+            self.P_est, self.fk_converged, self.n_taut, self.taut_mask = self.kinematics.forward_kinematics(
+                self.L_m, P_prev, P_prev2, self.slack_threshold, self.n_taut, self.taut_mask)
         self.P_est_prev2 = P_prev
         # Reject an unphysical FK pose (outside the workspace — e.g. below the
         # floor from miscalibrated lengths) instead of clipping it into the
@@ -263,6 +291,8 @@ class CDPRController:
         # integral must not integrate the frozen target error.
         if self.state == ControllerState.ACTIVE:
             e = self.target_pos - self.P_est
+            if self.z_locked is not None:
+                e[2] = 0.0   # z locked: no z position error (don't wind the integral on z)
             u = self.kinematics.anchor_unit_vectors(self.P_est)
             proj = u @ e
             # Anti-windup: if a motor's command was rate-limited last step, its

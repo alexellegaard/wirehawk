@@ -255,6 +255,82 @@ class CDPRKinematics:
             return P_pred.copy(), False, 0, np.zeros(n, dtype=bool)
         return best_P, True, best_n, best_mask
 
+    def trilateration_2d(self, lengths, P_init, z_locked, idx=None):
+        """2D least-squares trilateration with z fixed at z_locked.
+
+        min_{x,y} sum_i (||a_i - (x,y,z_locked)|| - L_i)^2. Gauss-Newton over the
+        two horizontal DOF only — z never moves, so there is no vertical mirror
+        and no z-amplification. Needs only a rough horizontal seed.
+        """
+        lengths = np.asarray(lengths, dtype=float)
+        if idx is None:
+            idx = list(range(self.num_cables))
+        A = self.anchors[idx]
+        L = lengths
+        x, y = float(P_init[0]), float(P_init[1])
+        z = float(z_locked)
+        for _ in range(50):
+            P = np.array([x, y, z], dtype=float)
+            d = A - P
+            C = np.linalg.norm(d, axis=1)
+            C = np.maximum(C, 1e-9)
+            u = d / C[:, None]
+            r = C - L
+            J = -u[:, :2]                       # dr_i/d(x,y) = -u_i (horizontal only)
+            JtJ = J.T @ J + 1e-3 * np.eye(2)
+            Jtr = J.T @ r
+            try:
+                dP = np.linalg.solve(JtJ, -Jtr)
+            except np.linalg.LinAlgError:
+                break
+            if not np.all(np.isfinite(dP)) or float(np.linalg.norm(dP)) > 100.0:
+                break
+            x += dP[0]
+            y += dP[1]
+            if float(np.linalg.norm(dP)) < 1e-9:
+                break
+        return np.array([x, y, z], dtype=float)
+
+    def forward_kinematics_2d(self, lengths, z_locked, P_prev, P_prev2,
+                              slack_threshold=0.02, prev_n_taut=None,
+                              prev_taut_mask=None):
+        """2D FK: z fixed at z_locked; estimate only (x, y).
+
+        Fast path: 4-cable 2D LS (mutually consistent -> all taut). Otherwise one
+        cable is slack — re-fit each 3-cable subset in 2D and keep the one whose
+        kept-cable residual is consistent and closest to the prior. No 2/1-cable
+        equilibria (severe multi-slack -> unconverged, hold).
+        """
+        lengths = np.asarray(lengths, dtype=float)
+        P_prev = np.asarray(P_prev, dtype=float)
+        P_prev2 = np.asarray(P_prev2, dtype=float)
+        n = self.num_cables
+        P_pred = P_prev + 0.5 * (P_prev - P_prev2)
+        P_pred[2] = float(z_locked)
+
+        P4 = self.trilateration_2d(lengths, P_pred, z_locked)
+        r4 = lengths - np.linalg.norm(self.anchors - P4, axis=1)
+        thr = slack_threshold * 0.5 if (prev_n_taut is not None and prev_n_taut < n) else slack_threshold
+        if float(np.linalg.norm(r4)) <= thr:
+            return P4, True, n, np.ones(n, dtype=bool)
+
+        best_P, best_d, best_k = None, np.inf, -1
+        for k in range(n):
+            keep = [i for i in range(n) if i != k]
+            P3 = self.trilateration_2d(lengths[keep], P_pred, z_locked, idx=keep)
+            r3 = lengths - np.linalg.norm(self.anchors - P3, axis=1)
+            if float(np.linalg.norm(r3[keep])) > slack_threshold:
+                continue  # kept cables not mutually consistent
+            d = float(np.linalg.norm(P3[:2] - P_pred[:2]))
+            if d < best_d:
+                best_P, best_d, best_k = P3, d, k
+        if best_P is not None:
+            mask = np.ones(n, dtype=bool)
+            mask[best_k] = False
+            return best_P, True, n - 1, mask
+
+        return P_pred.copy(), False, 0, np.zeros(n, dtype=bool)
+
     def _slack_jacobian(self, lengths, P_seed, eps=1e-3):
         """Residual Jacobian of the 4-cable LS: S[:, k] = d(residual)/d(L_k).
 

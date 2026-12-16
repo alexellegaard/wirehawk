@@ -140,6 +140,37 @@ class TestController(unittest.TestCase):
         self.assertGreater(c.command_lengths[1], L_before[1],
                            "over-tight cable must wind out (relief)")
 
+    def test_z_lock_2d_fk_recovers_xy(self):
+        from wirehawk_control.kinematics import CDPRKinematics
+        anchors = np.array([
+            [10.0, 10.0, 3.0], [10.0, -10.0, 3.0],
+            [-10.0, -10.0, 3.0], [-10.0, 10.0, 3.0]])
+        kin = CDPRKinematics(anchors)
+        true = np.array([2.0, 1.0, 1.5])
+        L = kin.compute_commanded_lengths(true)
+        P, ok, n, mask = kin.forward_kinematics_2d(
+            L, 1.5, np.array([0.0, 0.0, 1.5]), np.array([0.0, 0.0, 1.5]))
+        self.assertTrue(ok, "2D FK must converge with consistent lengths")
+        np.testing.assert_allclose(P[:2], true[:2], atol=0.05)
+        self.assertEqual(P[2], 1.5, "z must stay at the locked value")
+
+    def test_z_lock_ignores_z_velocity(self):
+        c = make_controller()
+        c.set_state(ControllerState.ACTIVE)
+        c.set_z_lock(True, z=1.5)
+        c.set_target_velocity([0.1, 0.1, 0.5])
+        np.testing.assert_allclose(c.target_vel, [0.1, 0.1, 0.0],
+                                   err_msg="z-velocity must be zeroed while z is locked")
+
+    def test_z_lock_roundtrip(self):
+        c = make_controller()
+        ok, _ = c.set_z_lock(True, z=1.5)
+        self.assertTrue(ok)
+        self.assertEqual(c.z_locked, 1.5)
+        ok, _ = c.set_z_lock(False)
+        self.assertTrue(ok)
+        self.assertIsNone(c.z_locked)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -25,7 +25,7 @@ from rclpy.node import Node
 from geometry_msgs.msg import PoseStamped, Twist
 from std_msgs.msg import Float64MultiArray, UInt8
 from wirehawk_msgs.msg import MotorState
-from wirehawk_msgs.srv import SetControllerState, Retighten, JogMotor
+from wirehawk_msgs.srv import SetControllerState, Retighten, JogMotor, SetZLock
 
 from nicegui import ui
 
@@ -62,6 +62,7 @@ class S:
     vel_mag: float = 0.1                    # m/s per held direction
     retighten_feedback: str = ''
     jog_feedback: str = ''
+    zlock_feedback: str = ''
 
 
 state = S()
@@ -70,6 +71,7 @@ held = set()                          # currently held velocity keys (W/A/S/D/Q/
 state_requests = queue.Queue()         # UI -> ROS: run-state (int)
 retighten_requests = queue.Queue()     # UI -> ROS: trigger retighten
 jog_requests = queue.Queue()           # UI -> ROS: (motor, direction, distance_m)
+zlock_requests = queue.Queue()         # UI -> ROS: (enable, z, use_current)
 goal_requests = queue.Queue()          # UI -> ROS: (x, y, z) waypoint, or None = cancel
 
 
@@ -131,6 +133,7 @@ class Monitor(Node):
         self.state_client = self.create_client(SetControllerState, '/cdpr_node/set_state')
         self.retighten_client = self.create_client(Retighten, '/cdpr_node/retighten')
         self.jog_client = self.create_client(JogMotor, '/bridge/jog_motor')
+        self.zlock_client = self.create_client(SetZLock, '/cdpr_node/set_z_lock')
         # command publishers
         self.goal_pub = self.create_publisher(PoseStamped, '/goal_pose', 10)
         self.vel_pub = self.create_publisher(Twist, '/cmd_vel', 10)
@@ -138,6 +141,7 @@ class Monitor(Node):
         self.create_timer(0.1, self.process_state_requests)
         self.create_timer(0.1, self.process_retighten_requests)
         self.create_timer(0.1, self.process_jog_requests)
+        self.create_timer(0.1, self.process_zlock_requests)
         self.create_timer(0.1, self.process_goal_requests)
         self.create_timer(0.05, self.publish_velocity)
 
@@ -209,6 +213,25 @@ class Monitor(Node):
             state.jog_feedback = fut.result().message
         except Exception as e:
             state.jog_feedback = f'jog call failed: {e}'
+
+    def process_zlock_requests(self):
+        while not zlock_requests.empty():
+            enable, z, use_current = zlock_requests.get_nowait()
+            if not self.zlock_client.wait_for_service(timeout_sec=0.5):
+                state.zlock_feedback = 'z-lock service not available'
+                continue
+            req = SetZLock.Request()
+            req.enable = enable
+            req.z = float(z) if z is not None else 0.0
+            req.use_current = use_current
+            fut = self.zlock_client.call_async(req)
+            fut.add_done_callback(self._on_zlock_done)
+
+    def _on_zlock_done(self, fut):
+        try:
+            state.zlock_feedback = fut.result().message
+        except Exception as e:
+            state.zlock_feedback = f'z-lock call failed: {e}'
 
     def process_goal_requests(self):
         while not goal_requests.empty():
@@ -324,6 +347,17 @@ def index():
             set_mode('waypoint')
             goal_requests.put((float(wp_x.value), float(wp_y.value), float(wp_z.value)))
 
+    # --- z-lock card (2D FK) ---
+    with ui.card().classes('w-full'):
+        ui.label('Z-lock (2D FK)').classes('text-lg font-semibold')
+        with ui.row().classes('items-center gap-3'):
+            zlock_badge = ui.badge('3D FK', color='grey')
+            ui.button('Lock current', on_click=lambda: zlock_requests.put((True, None, True)), color='blue')
+            zlock_z = ui.number(value=1.2, format='%.2f')
+            ui.button('Lock value', on_click=lambda: zlock_requests.put((True, float(zlock_z.value), False)), color='blue')
+            ui.button('Unlock', on_click=lambda: zlock_requests.put((False, None, False)), color='red')
+        zlock_fb = ui.label('')
+
     # --- motor jog card (placeholder -> future /bridge/jog_motor) ---
     with ui.card().classes('w-full'):
         ui.label('Motor jog (system inactive)').classes('text-lg font-semibold')
@@ -388,6 +422,13 @@ def index():
         fs_plot.push([t], [[state.free_span[i]] for i in range(NUM)])
         ret_fb.text = state.retighten_feedback or ''
         jog_fb.text = state.jog_feedback or ''
+        zlock_fb.text = state.zlock_feedback or ''
+        if 'disabled' in state.zlock_feedback.lower():
+            zlock_badge.text = '3D FK'
+            zlock_badge.color = 'grey'
+        elif 'enabled' in state.zlock_feedback.lower():
+            zlock_badge.text = 'Z-LOCKED'
+            zlock_badge.color = 'green'
 
     ui.timer(0.5, tick)
     ui.keyboard(on_key=handle_key, repeating=False, ignore=['input', 'select', 'textarea'])
