@@ -207,6 +207,9 @@ class Monitor(Node):
     def process_jog_requests(self):
         while not jog_requests.empty():
             motor, direction, distance = jog_requests.get_nowait()
+            if state.bridge_mode != 1:
+                state.jog_feedback = 'refused: switch to JOG mode first'
+                continue
             if not self.jog_client.wait_for_service(timeout_sec=0.5):
                 state.jog_feedback = (
                     f'motor {motor}: jog service not available (bridge not updated yet)')
@@ -217,13 +220,16 @@ class Monitor(Node):
             req.distance_m = distance
             req.speed_mps = 0.05
             fut = self.jog_client.call_async(req)
+            self.get_logger().info(f'sending jog: motor {motor} dir {direction} dist {distance}')
             fut.add_done_callback(self._on_jog_done)
 
     def _on_jog_done(self, fut):
         try:
             state.jog_feedback = fut.result().message
+            self.get_logger().info(f'jog -> {state.jog_feedback}')
         except Exception as e:
             state.jog_feedback = f'jog call failed: {e}'
+            self.get_logger().error(f'jog failed: {e}')
 
     def process_zlock_requests(self):
         while not zlock_requests.empty():
@@ -269,6 +275,7 @@ class Monitor(Node):
                 continue
             req = SetBridgeMode.Request()
             req.mode = mode
+            self.get_logger().info(f'sending set_mode({mode})')
             fut = self.bridge_mode_client.call_async(req)
             fut.add_done_callback(lambda f, m=mode: self._on_bridge_mode_done(m, f))
 
@@ -276,8 +283,10 @@ class Monitor(Node):
         try:
             state.bridge_mode_feedback = fut.result().message
             state.bridge_mode = mode
+            self.get_logger().info(f'set_mode({mode}) -> {state.bridge_mode_feedback}')
         except Exception as e:
             state.bridge_mode_feedback = f'bridge set_mode call failed: {e}'
+            self.get_logger().error(f'set_mode({mode}) failed: {e}')
 
     def process_goal_requests(self):
         while not goal_requests.empty():
@@ -420,14 +429,16 @@ def index():
                 with ui.row().classes('items-center gap-2'):
                     ui.label('distance (m)').classes('text-sm')
                     jog_dist = ui.number(value=0.1, min=0.001, max=5.0, step=0.01, format='%.3f').classes('w-24')
+                jog_buttons = []
                 with ui.row(wrap=False).classes('gap-2'):
                     for m in range(1, NUM + 1):
-                        ui.button(f'M{m} In',
-                                  on_click=lambda m=m: jog_requests.put((m, -1, float(jog_dist.value))),
-                                  color='orange')
-                        ui.button(f'M{m} Out',
-                                  on_click=lambda m=m: jog_requests.put((m, 1, float(jog_dist.value))),
-                                  color='teal')
+                        b_in = ui.button(f'M{m} In',
+                                         on_click=lambda m=m: jog_requests.put((m, -1, float(jog_dist.value))),
+                                         color='orange')
+                        b_out = ui.button(f'M{m} Out',
+                                          on_click=lambda m=m: jog_requests.put((m, 1, float(jog_dist.value))),
+                                          color='teal')
+                        jog_buttons.extend([b_in, b_out])
                 jog_fb = ui.label('')
                 mode_fb = ui.label('')
 
@@ -503,6 +514,9 @@ def index():
         bridge_mode_badge.text = 'JOG' if state.bridge_mode == 1 else 'POSITION'
         bridge_mode_badge.color = 'amber' if state.bridge_mode == 1 else 'grey'
         mode_fb.text = state.bridge_mode_feedback or ''
+        jog_on = state.bridge_mode == 1
+        for b in jog_buttons:
+            b.set_enabled(jog_on)
 
     ui.timer(0.5, tick)
     ui.keyboard(on_key=handle_key, repeating=False, ignore=['input', 'select', 'textarea'])

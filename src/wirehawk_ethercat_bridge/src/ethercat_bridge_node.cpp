@@ -132,10 +132,11 @@ int main(int argc, char** argv)
     // ---- explicit bridge mode: 0 = POSITION (default), 1 = JOG ----
     auto mode_srv = node->create_service<wirehawk_msgs::srv::SetBridgeMode>(
         "/bridge/set_mode",
-        [&data, &cfg](const std::shared_ptr<wirehawk_msgs::srv::SetBridgeMode::Request> req,
-                      std::shared_ptr<wirehawk_msgs::srv::SetBridgeMode::Response> res) {
+        [&data, &cfg, node](const std::shared_ptr<wirehawk_msgs::srv::SetBridgeMode::Request> req,
+                            std::shared_ptr<wirehawk_msgs::srv::SetBridgeMode::Response> res) {
             if (req->mode == 0) {
                 data.jog_active = false;
+                RCLCPP_INFO(node->get_logger(), "set_mode(0): POSITION mode — following cmd/motors");
                 res->success = true;
                 res->message = "POSITION mode (follow cmd/motors)";
             } else if (req->mode == 1) {
@@ -144,9 +145,11 @@ int main(int argc, char** argv)
                 for (int i = 0; i < cfg.num_motors; i++)
                     data.jog_target[i] = data.actual_position[i];
                 data.jog_active = true;
+                RCLCPP_INFO(node->get_logger(), "set_mode(1): JOG mode — motors held at current position");
                 res->success = true;
                 res->message = "JOG mode (motors held; jog one at a time)";
             } else {
+                RCLCPP_WARN(node->get_logger(), "set_mode(%d): invalid mode (0=POSITION, 1=JOG)", (int)req->mode);
                 res->success = false;
                 res->message = "invalid mode (0=POSITION, 1=JOG)";
             }
@@ -155,15 +158,17 @@ int main(int argc, char** argv)
     // ---- jog ONE motor (only valid in JOG mode) ----
     auto jog_srv = node->create_service<wirehawk_msgs::srv::JogMotor>(
         "/bridge/jog_motor",
-        [&data, &cfg](const std::shared_ptr<wirehawk_msgs::srv::JogMotor::Request> req,
-                      std::shared_ptr<wirehawk_msgs::srv::JogMotor::Response> res) {
+        [&data, &cfg, node](const std::shared_ptr<wirehawk_msgs::srv::JogMotor::Request> req,
+                            std::shared_ptr<wirehawk_msgs::srv::JogMotor::Response> res) {
             if (!data.jog_active.load()) {
+                RCLCPP_WARN(node->get_logger(), "jog_motor refused: not in JOG mode");
                 res->success = false;
                 res->message = "refused: not in JOG mode (call /bridge/set_mode mode=1 first)";
                 return;
             }
             int motor = (int)req->motor - 1;  // 1-based (mast#) -> 0-based (slave idx)
             if (motor < 0 || motor >= cfg.num_motors) {
+                RCLCPP_WARN(node->get_logger(), "jog_motor refused: motor %d out of range", (int)req->motor);
                 res->success = false;
                 res->message = "motor out of range (1.." + std::to_string(cfg.num_motors) + ")";
                 return;
@@ -180,6 +185,8 @@ int main(int argc, char** argv)
             double circ = 3.14159265358979323846 * cfg.spool.core_d_m;
             double counts_per_m = (double)cfg.counts_per_rev * cfg.gear_ratio[motor] / circ;
             data.jog_speed = (double)req->speed_mps * counts_per_m;
+            RCLCPP_INFO(node->get_logger(), "jog_motor: motor %d dir %+d dist %.3f m",
+                        (int)req->motor, (int)req->direction, (double)req->distance_m);
             res->success = true;
             res->message = "jog queued (motor " + std::to_string(req->motor) + ")";
         });
