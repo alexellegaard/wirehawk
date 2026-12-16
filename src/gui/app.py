@@ -503,25 +503,33 @@ def index():
             with ui.card().classes('w-full'):
                 ui.label('FK pose (m)').classes('text-lg font-semibold')
                 pose_lbl = stat_grid(['x', 'y', 'z'])
+                with ui.expansion('Plot').classes('w-full'):
+                    pose_plot = ui.line_plot(n=3, limit=300, figsize=(7, 2.5))
 
             with ui.card().classes('w-full'):
                 ui.label('Free-span (m)').classes('text-lg font-semibold')
-                fs_plot = ui.line_plot(n=NUM, limit=300, figsize=(7, 2.5))
                 fs_lbl = stat_grid([f'c{i + 1}' for i in range(NUM)])
+                with ui.expansion('Plot').classes('w-full'):
+                    fs_plot = ui.line_plot(n=NUM, limit=300, figsize=(7, 2.5))
 
             with ui.card().classes('w-full'):
                 ui.label('Torque (% rated)').classes('text-lg font-semibold')
                 tq_lbl = stat_grid([f'c{i + 1}' for i in range(NUM)])
+                with ui.expansion('Plot').classes('w-full'):
+                    tq_plot = ui.line_plot(n=NUM, limit=300, figsize=(7, 2.5))
 
             with ui.card().classes('w-full'):
                 ui.label('Encoder counts (raw 0x6064)').classes('text-lg font-semibold')
                 raw_lbl = stat_grid([f'c{i + 1}' for i in range(NUM)])
+                with ui.expansion('Plot').classes('w-full'):
+                    raw_plot = ui.line_plot(n=NUM, limit=300, figsize=(7, 2.5))
                 ui.button('Copy counts', icon='content_copy', on_click=copy_counts, color='blue')
 
             with ui.card().classes('w-full'):
                 ui.label('Cable tension (N)').classes('text-lg font-semibold')
-                ui.label('0 = slack, >0 = taut').classes('text-xs text-grey-7')
                 ten_lbl = stat_grid([f'c{i + 1}' for i in range(NUM)])
+                with ui.expansion('Plot').classes('w-full'):
+                    ten_plot = ui.line_plot(n=NUM, limit=300, figsize=(7, 2.5))
 
     t0 = time.monotonic()
 
@@ -543,6 +551,10 @@ def index():
         for i in range(3):
             pose_lbl[i].text = f'{state.pose[i]:.3f}'
         fs_plot.push([t], [[state.free_span[i]] for i in range(NUM)])
+        tq_plot.push([t], [[state.torque[i] / 10.0 for i in range(NUM)]])
+        raw_plot.push([t], [[state.raw_position[i] for i in range(NUM)]])
+        ten_plot.push([t], [[state.tensions[i] for i in range(NUM)]])
+        pose_plot.push([t], [[state.pose[i] for i in range(3)]])
         ret_fb.text = state.retighten_feedback or ''
         state_fb.text = state.state_feedback or ''
         jog_fb.text = state.jog_feedback or ''
