@@ -274,19 +274,16 @@ class CDPRController:
         if self.retighten_active:
             return self._retighten_step(dt, measured_torque)
 
-        # Hold the winches whenever the FK is invalid (unphysical pose) — at
-        # startup OR after the lengths drift post-latch. Without this, the
-        # feedforward IK(target_pos) keeps driving the cables toward a phantom
-        # pose (e.g. releasing rope toward a clipped above-ceiling pose). Re-seed
-        # the command to the measured lengths so the winches stay put.
-        if not self.fk_converged:
-            self.command_lengths = self.L_m.copy()
-            self.command_vel = np.zeros(self.kinematics.num_cables, dtype=float)
-            return self.command_lengths
+        # NOTE (Alex's testing-phase choice): no FK-unconverged hold. The
+        # controller always commands the feedforward IK(target_pos), even when
+        # the FK can't find a consistent pose (payload on the floor, slack
+        # cables). An infeasible target over-tensions and the bridge's
+        # max_torque blocks it. (To restore the safe hold, re-add an early
+        # `return self.L_m` here when !self.fk_converged.)
 
-        # Resume startup: the FK has converged (guaranteed here), so latch the
-        # target to the estimated pose and resume normal control from there.
-        if self.resumed and not self.target_latched:
+        # Resume startup: latch the target to the estimated pose only once the
+        # FK has actually converged (a meaningful pose).
+        if self.resumed and not self.target_latched and self.fk_converged:
             self.target_pos = self.P_est.copy()
             self.target_latched = True
             print(f"[wirehawk] target latched at P_est = "
@@ -327,7 +324,7 @@ class CDPRController:
         # feedforward's own wind-in transient.
         L_ideal = self.kinematics.compute_commanded_lengths(self.P_est)
         e_rt = L_ideal - self.L_m
-        self.L_corr += np.where(self.command_was_clamped, 0.0,
+        self.L_corr += np.where(self.command_was_clamped | (not self.fk_converged), 0.0,
                                 self.cable_correction_gain * e_rt * dt)
         self.L_corr = np.clip(self.L_corr, -self.cable_correction_clip,
                               self.cable_correction_clip)

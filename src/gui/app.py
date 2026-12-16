@@ -310,7 +310,7 @@ def index():
 
     with ui.row().classes('w-full items-start gap-4'):
         # ================= LEFT column: commands =================
-        with ui.column().classes('flex-1 gap-4'):
+        with ui.column().classes('flex-1 min-w-0 gap-4'):
             with ui.card().classes('w-full'):
                 ui.label('Controller state').classes('text-lg font-semibold')
                 with ui.row().classes('items-center gap-2'):
@@ -356,7 +356,7 @@ def index():
 
                 ui.label('Velocity — hold a button or use WASD '
                          '(W=+y S=-y A=-x D=+x Q=+z E=-z)').classes('text-xs text-grey-7')
-                with ui.row().classes('gap-1 flex-wrap'):
+                with ui.row(wrap=False).classes('gap-1'):
                     vel_button('+x', 'd')
                     vel_button('-x', 'a')
                     vel_button('+y', 'w')
@@ -392,7 +392,7 @@ def index():
                 with ui.row().classes('items-center gap-2'):
                     ui.label('distance (m)').classes('text-sm')
                     jog_dist = ui.number(value=0.1, min=0.001, max=5.0, step=0.01, format='%.3f').classes('w-24')
-                with ui.row().classes('gap-2 flex-wrap'):
+                with ui.row(wrap=False).classes('gap-2'):
                     for m in range(1, NUM + 1):
                         ui.button(f'M{m} In',
                                   on_click=lambda m=m: jog_requests.put((m, -1, float(jog_dist.value))),
@@ -403,7 +403,7 @@ def index():
                 jog_fb = ui.label('')
 
         # ================= RIGHT column: readouts =================
-        with ui.column().classes('flex-1 gap-4'):
+        with ui.column().classes('flex-1 min-w-0 gap-4'):
             with ui.card().classes('w-full'):
                 with ui.row().classes('items-center gap-4'):
                     fk_badge = ui.badge('FK: waiting', color='grey')
@@ -411,7 +411,7 @@ def index():
 
             with ui.card().classes('w-full'):
                 ui.label('Free-span (m)').classes('text-lg font-semibold')
-                fs_plot = ui.line_plot(n=NUM, limit=300, figsize=(10, 3))
+                fs_plot = ui.line_plot(n=NUM, limit=300, figsize=(7, 2.5))
                 with ui.row().classes('gap-6'):
                     fs_lbl = [ui.label('') for _ in range(NUM)]
 
