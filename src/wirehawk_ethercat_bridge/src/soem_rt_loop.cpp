@@ -285,16 +285,25 @@ int soem_rt_loop(const Config& cfg, BridgeData* data)
         if (wkc > 0)
             ec_sync(g_ctx.DCtime, g_cfg.cycle_ns, &toff);
 
-        // read the commanded target + feedforward velocity (latest value, brief lock)
+        // read the commanded target + feedforward velocity (latest value, brief lock).
+        // In JOG mode, integrate the commanded jog velocity into the jog target and
+        // use it as the feedforward, so the drive tracks a smooth continuous move.
         int32_t target[MAX_MOTORS];
         double  target_vel[MAX_MOTORS];
         bool    jog = data->jog_active.load();
-        double  jog_speed = data->jog_speed.load();
         {
             std::lock_guard<std::mutex> lk(data->mtx);
             for (int i = 0; i < N; i++) {
-                target[i]     = jog ? data->jog_target[i] : data->target_position[i];
-                target_vel[i] = jog ? 0.0 : data->target_velocity[i];
+                if (jog) {
+                    double v = data->jog_vel[i];   // counts/s
+                    if (v != 0.0)
+                        data->jog_target[i] += (int32_t)std::lround(v * dt);
+                    target[i]     = data->jog_target[i];
+                    target_vel[i] = v;
+                } else {
+                    target[i]     = data->target_position[i];
+                    target_vel[i] = data->target_velocity[i];
+                }
             }
         }
 
@@ -354,7 +363,7 @@ int soem_rt_loop(const Config& cfg, BridgeData* data)
                     // calibration/direction can produce a target ~2x the cable
                     // length away (a runaway wind-in that broke a spool in the
                     // field); clamp any single command to a safe travel. Skipped
-                    // in JOG mode — the jog distance is a deliberate command.
+                    // in JOG mode — the jog velocity is a deliberate command.
                     if (!jog && g_cfg.max_step > 0) {
                         int64_t cur = (int64_t)tx[i]->position_actual;
                         int64_t t64 = (int64_t)tgt;
@@ -362,9 +371,8 @@ int soem_rt_loop(const Config& cfg, BridgeData* data)
                         if (t64 < cur - g_cfg.max_step) t64 = cur - g_cfg.max_step;
                         tgt = (int32_t)t64;
                     }
-                    double spd = (jog && jog_speed > 0.0) ? jog_speed : g_cfg.max_speed;
                     step_trapezoid(motion[i], tgt, target_vel[i],
-                                   spd, g_cfg.max_accel,
+                                   g_cfg.max_speed, g_cfg.max_accel,
                                    g_cfg.pos_feedback_gain, dt);
                 }
                 // Following-error watchdog: if the drive has strayed far from

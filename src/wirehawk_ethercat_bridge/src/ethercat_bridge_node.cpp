@@ -5,7 +5,7 @@
 #include "wirehawk_ethercat_bridge/bridge.hpp"
 #include "wirehawk_msgs/msg/motor_command.hpp"
 #include "wirehawk_msgs/msg/motor_state.hpp"
-#include "wirehawk_msgs/srv/jog_motor.hpp"
+#include "wirehawk_msgs/srv/jog_vel.hpp"
 #include "wirehawk_msgs/srv/set_bridge_mode.hpp"
 #include "std_msgs/msg/u_int32.hpp"
 
@@ -155,40 +155,39 @@ int main(int argc, char** argv)
             }
         });
 
-    // ---- jog ONE motor (only valid in JOG mode) ----
-    auto jog_srv = node->create_service<wirehawk_msgs::srv::JogMotor>(
-        "/bridge/jog_motor",
-        [&data, &cfg, node](const std::shared_ptr<wirehawk_msgs::srv::JogMotor::Request> req,
-                            std::shared_ptr<wirehawk_msgs::srv::JogMotor::Response> res) {
+    // ---- continuous jog velocity for ONE motor (only valid in JOG mode) ----
+    auto jog_vel_srv = node->create_service<wirehawk_msgs::srv::JogVel>(
+        "/bridge/jog_vel",
+        [&data, &cfg, node](const std::shared_ptr<wirehawk_msgs::srv::JogVel::Request> req,
+                            std::shared_ptr<wirehawk_msgs::srv::JogVel::Response> res) {
             if (!data.jog_active.load()) {
-                RCLCPP_WARN(node->get_logger(), "jog_motor refused: not in JOG mode");
+                RCLCPP_WARN(node->get_logger(), "jog_vel refused: not in JOG mode");
                 res->success = false;
                 res->message = "refused: not in JOG mode (call /bridge/set_mode mode=1 first)";
                 return;
             }
             int motor = (int)req->motor - 1;  // 1-based (mast#) -> 0-based (slave idx)
             if (motor < 0 || motor >= cfg.num_motors) {
-                RCLCPP_WARN(node->get_logger(), "jog_motor refused: motor %d out of range", (int)req->motor);
+                RCLCPP_WARN(node->get_logger(), "jog_vel refused: motor %d out of range", (int)req->motor);
                 res->success = false;
                 res->message = "motor out of range (1.." + std::to_string(cfg.num_motors) + ")";
                 return;
             }
-            // Move the requested motor by direction*distance_m (free-span delta).
-            {
-                std::lock_guard<std::mutex> lk(data.mtx);
-                double cur = wirehawk_bridge::raw_to_free_span(data.actual_position[motor], motor, cfg);
-                double tgt = cur + (double)req->direction * req->distance_m;
-                data.jog_target[motor] = wirehawk_bridge::free_span_to_raw(tgt, motor, cfg);
-            }
-            // Jog speed (m/s -> counts/s): core-layer spool circumference is a
-            // good enough approximation for a small jog.
+            // m/s -> counts/s (core-layer spool circumference is a good enough
+            // approximation for a jog), then clamp to max_speed.
             double circ = 3.14159265358979323846 * cfg.spool.core_d_m;
             double counts_per_m = (double)cfg.counts_per_rev * cfg.gear_ratio[motor] / circ;
-            data.jog_speed = (double)req->speed_mps * counts_per_m;
-            RCLCPP_INFO(node->get_logger(), "jog_motor: motor %d dir %+d dist %.3f m",
-                        (int)req->motor, (int)req->direction, (double)req->distance_m);
+            double vel = (double)req->velocity_mps * counts_per_m;
+            if (vel > cfg.max_speed) vel = cfg.max_speed;
+            if (vel < -cfg.max_speed) vel = -cfg.max_speed;
+            {
+                std::lock_guard<std::mutex> lk(data.mtx);
+                data.jog_vel[motor] = vel;
+            }
+            RCLCPP_INFO(node->get_logger(), "jog_vel: motor %d %.4f m/s (%.0f counts/s)",
+                        (int)req->motor, (double)req->velocity_mps, vel);
             res->success = true;
-            res->message = "jog queued (motor " + std::to_string(req->motor) + ")";
+            res->message = "jog_vel set (motor " + std::to_string(req->motor) + ")";
         });
 
     // state publisher at ~100 Hz

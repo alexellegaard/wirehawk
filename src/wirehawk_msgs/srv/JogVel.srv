@@ -1,0 +1,8 @@
+# Continuous jog velocity for one motor (JOG mode only).
+# Signed free-span rate in m/s: + = pay out (lengthen), - = wind in (shorten).
+# 0 = stop and hold at the current position.
+uint8 motor
+float64 velocity_mps
+---
+bool success
+string message

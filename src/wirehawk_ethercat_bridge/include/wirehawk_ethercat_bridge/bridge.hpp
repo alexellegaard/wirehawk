@@ -132,7 +132,7 @@ struct BridgeData {
     // jog mode: the RT loop drives jog_target[] instead of the cmd/motors target.
     std::atomic<bool> jog_active{false};                 // JOG mode active
     std::array<int32_t, MAX_MOTORS> jog_target{};        // raw 0x607A targets during jog (non-jogged motors = hold)
-    std::atomic<double> jog_speed{0.0};                  // counts/s speed limit for the jogged motor (0 = cfg.max_speed)
+    std::array<double, MAX_MOTORS> jog_vel{};            // counts/s jog velocity per motor (under mtx; 0 = hold)
 
     // feedback: RT -> ROS2
     std::array<int32_t, MAX_MOTORS> actual_position{};   // raw 0x6064 (ROS node converts to free span)

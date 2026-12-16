@@ -7,7 +7,7 @@ Commands (left column) + live readouts (right column). Commands:
   - waypoint (goal_pose -> trajectory_planner -> /cmd_vel)
   - cartesian velocity (WASD + hold buttons -> /cmd_vel)
   - z-lock (2D FK with z fixed)
-  - individual motor jog (explicit JOG/POSITION bridge mode + /bridge/jog_motor)
+  - individual motor jog (explicit JOG/POSITION bridge mode + hold-to-jog /bridge/jog_vel)
 
 Run (ROS2 Jazzy + workspace sourced, GUI venv):
     source /opt/ros/jazzy/setup.bash
@@ -27,7 +27,7 @@ from rclpy.node import Node
 from geometry_msgs.msg import PoseStamped, Twist
 from std_msgs.msg import Float64MultiArray, UInt8
 from wirehawk_msgs.msg import MotorState
-from wirehawk_msgs.srv import SetControllerState, Retighten, JogMotor, SetBridgeMode, SetZLock, SetRelief
+from wirehawk_msgs.srv import SetControllerState, Retighten, JogVel, SetBridgeMode, SetZLock, SetRelief
 
 from nicegui import ui
 
@@ -75,7 +75,7 @@ held = set()                          # currently held velocity keys (W/A/S/D/Q/
 
 state_requests = queue.Queue()         # UI -> ROS: run-state (int)
 retighten_requests = queue.Queue()     # UI -> ROS: trigger retighten
-jog_requests = queue.Queue()           # UI -> ROS: (motor, direction, distance_m)
+jog_vel_requests = queue.Queue()      # UI -> ROS: (motor, velocity_mps)
 zlock_requests = queue.Queue()         # UI -> ROS: (enable, z, use_current)
 relief_requests = queue.Queue()        # UI -> ROS: enable (bool)
 bridge_mode_requests = queue.Queue()   # UI -> ROS: mode (0=POSITION, 1=JOG)
@@ -139,7 +139,7 @@ class Monitor(Node):
         # service clients
         self.state_client = self.create_client(SetControllerState, '/cdpr_node/set_state')
         self.retighten_client = self.create_client(Retighten, '/cdpr_node/retighten')
-        self.jog_client = self.create_client(JogMotor, '/bridge/jog_motor')
+        self.jog_vel_client = self.create_client(JogVel, '/bridge/jog_vel')
         self.zlock_client = self.create_client(SetZLock, '/cdpr_node/set_z_lock')
         self.relief_client = self.create_client(SetRelief, '/cdpr_node/set_relief')
         self.bridge_mode_client = self.create_client(SetBridgeMode, '/bridge/set_mode')
@@ -149,7 +149,7 @@ class Monitor(Node):
         # timers
         self.create_timer(0.1, self.process_state_requests)
         self.create_timer(0.1, self.process_retighten_requests)
-        self.create_timer(0.1, self.process_jog_requests)
+        self.create_timer(0.1, self.process_jog_vel_requests)
         self.create_timer(0.1, self.process_zlock_requests)
         self.create_timer(0.1, self.process_relief_requests)
         self.create_timer(0.1, self.process_bridge_mode_requests)
@@ -204,29 +204,27 @@ class Monitor(Node):
         except Exception as e:
             state.retighten_feedback = f'retighten call failed: {e}'
 
-    def process_jog_requests(self):
-        while not jog_requests.empty():
-            motor, direction, distance = jog_requests.get_nowait()
+    def process_jog_vel_requests(self):
+        while not jog_vel_requests.empty():
+            motor, vel = jog_vel_requests.get_nowait()
             if state.bridge_mode != 1:
                 state.jog_feedback = 'refused: switch to JOG mode first'
                 continue
-            if not self.jog_client.wait_for_service(timeout_sec=0.5):
+            if not self.jog_vel_client.wait_for_service(timeout_sec=0.5):
                 state.jog_feedback = (
                     f'motor {motor}: jog service not available (bridge not updated yet)')
                 continue
-            req = JogMotor.Request()
+            req = JogVel.Request()
             req.motor = motor
-            req.direction = direction
-            req.distance_m = distance
-            req.speed_mps = 0.05
-            fut = self.jog_client.call_async(req)
-            self.get_logger().info(f'sending jog: motor {motor} dir {direction} dist {distance}')
-            fut.add_done_callback(self._on_jog_done)
+            req.velocity_mps = vel
+            fut = self.jog_vel_client.call_async(req)
+            self.get_logger().info(f'sending jog_vel: motor {motor} {vel:.4f} m/s')
+            fut.add_done_callback(self._on_jog_vel_done)
 
-    def _on_jog_done(self, fut):
+    def _on_jog_vel_done(self, fut):
         try:
             state.jog_feedback = fut.result().message
-            self.get_logger().info(f'jog -> {state.jog_feedback}')
+            self.get_logger().info(f'jog_vel -> {state.jog_feedback}')
         except Exception as e:
             state.jog_feedback = f'jog call failed: {e}'
             self.get_logger().error(f'jog failed: {e}')
@@ -345,12 +343,11 @@ def index():
         with ui.column().classes('flex-1 min-w-0 gap-4'):
             with ui.card().classes('w-full'):
                 ui.label('Controller state').classes('text-lg font-semibold')
-                with ui.row().classes('items-center gap-2'):
+                with ui.row(wrap=False).classes('items-center gap-2'):
                     state_badge = ui.badge('STOPPED', color='red')
                     ui.button('STOPPED', on_click=lambda: state_requests.put(0), color='red')
                     ui.button('TENSIONED', on_click=lambda: state_requests.put(1), color='amber')
                     ui.button('ACTIVE', on_click=lambda: state_requests.put(2), color='green')
-                with ui.row().classes('items-center gap-2'):
                     ui.button('Retighten', on_click=lambda: retighten_requests.put(True), color='purple')
                 ret_fb = ui.label('')
 
@@ -410,10 +407,9 @@ def index():
 
             with ui.card().classes('w-full'):
                 ui.label('Z-lock (2D FK)').classes('text-lg font-semibold')
-                with ui.row().classes('items-center gap-2'):
+                with ui.row(wrap=False).classes('items-center gap-2'):
                     zlock_badge = ui.badge('3D FK', color='grey')
                     ui.button('Lock current', on_click=lambda: zlock_requests.put((True, None, True)), color='blue')
-                with ui.row().classes('items-center gap-2'):
                     zlock_z = ui.number(value=1.2, format='%.2f').classes('w-20')
                     ui.button('Lock value', on_click=lambda: zlock_requests.put((True, float(zlock_z.value), False)), color='blue')
                     ui.button('Unlock', on_click=lambda: zlock_requests.put((False, None, False)), color='red')
@@ -421,24 +417,30 @@ def index():
 
             with ui.card().classes('w-full'):
                 ui.label('Motor jog').classes('text-lg font-semibold')
-                with ui.row().classes('items-center gap-2'):
+                with ui.row(wrap=False).classes('items-center gap-2'):
                     bridge_mode_badge = ui.badge('POSITION', color='grey')
                     ui.button('JOG mode', on_click=lambda: bridge_mode_requests.put(1), color='amber')
                     ui.button('POSITION mode', on_click=lambda: bridge_mode_requests.put(0), color='grey')
-                ui.label('jog only works in JOG mode').classes('text-xs text-grey-7')
-                with ui.row().classes('items-center gap-2'):
-                    ui.label('distance (m)').classes('text-sm')
-                    jog_dist = ui.number(value=0.1, min=0.001, max=5.0, step=0.01, format='%.3f').classes('w-24')
+                ui.label('hold a button to jog (JOG mode only)').classes('text-xs text-grey-7')
+                with ui.row(wrap=False).classes('items-center gap-2'):
+                    ui.label('speed (m/s)').classes('text-sm')
+                    jog_speed = ui.number(value=0.05, min=0.001, max=0.2, step=0.005, format='%.3f').classes('w-24')
                 jog_buttons = []
+
+                def jog_button(label, motor, sign, color):
+                    b = ui.button(label, color=color)
+                    b.on('mousedown', lambda m=motor, s=sign: jog_vel_requests.put((m, s * float(jog_speed.value))))
+                    b.on('mouseup', lambda m=motor: jog_vel_requests.put((m, 0.0)))
+                    b.on('mouseleave', lambda m=motor: jog_vel_requests.put((m, 0.0)))
+                    b.on('touchstart', lambda m=motor, s=sign: jog_vel_requests.put((m, s * float(jog_speed.value))))
+                    b.on('touchend', lambda m=motor: jog_vel_requests.put((m, 0.0)))
+                    jog_buttons.append(b)
+                    return b
+
                 with ui.row(wrap=False).classes('gap-2'):
                     for m in range(1, NUM + 1):
-                        b_in = ui.button(f'M{m} In',
-                                         on_click=lambda m=m: jog_requests.put((m, -1, float(jog_dist.value))),
-                                         color='orange')
-                        b_out = ui.button(f'M{m} Out',
-                                          on_click=lambda m=m: jog_requests.put((m, 1, float(jog_dist.value))),
-                                          color='teal')
-                        jog_buttons.extend([b_in, b_out])
+                        jog_button(f'M{m} In', m, -1, 'orange')
+                        jog_button(f'M{m} Out', m, 1, 'teal')
                 jog_fb = ui.label('')
                 mode_fb = ui.label('')
 

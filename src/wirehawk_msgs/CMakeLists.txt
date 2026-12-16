@@ -16,7 +16,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/BirdTarget.msg"
   "srv/SetControllerState.srv"
   "srv/Retighten.srv"
-  "srv/JogMotor.srv"
+  "srv/JogVel.srv"
   "srv/SetBridgeMode.srv"
   "srv/SetZLock.srv"
   "srv/SetRelief.srv"
