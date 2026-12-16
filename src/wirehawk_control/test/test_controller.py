@@ -130,6 +130,7 @@ class TestController(unittest.TestCase):
 
     def test_relief_winds_out_over_tight_cable(self):
         c = make_controller()
+        c.set_relief_enabled(True)  # relief defaults off; enable for this test
         c.set_state(ControllerState.TENSIONED)
         dt = 1.0 / 50.0
         for _ in range(5):
@@ -189,12 +190,13 @@ class TestController(unittest.TestCase):
 
     def test_relief_can_be_disabled(self):
         c = make_controller()
+        self.assertFalse(c.relief_enabled)  # default OFF
+        ok, _ = c.set_relief_enabled(True)
+        self.assertTrue(ok)
         self.assertTrue(c.relief_enabled)
         ok, _ = c.set_relief_enabled(False)
         self.assertTrue(ok)
         self.assertFalse(c.relief_enabled)
-        ok, _ = c.set_relief_enabled(True)
-        self.assertTrue(c.relief_enabled)
 
 
 if __name__ == '__main__':

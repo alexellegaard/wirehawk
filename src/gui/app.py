@@ -310,7 +310,7 @@ def index():
 
     with ui.row().classes('w-full items-start gap-4'):
         # ================= LEFT column: commands =================
-        with ui.column().classes('w-1/3 gap-4'):
+        with ui.column().classes('flex-1 gap-4'):
             with ui.card().classes('w-full'):
                 ui.label('Controller state').classes('text-lg font-semibold')
                 with ui.row().classes('items-center gap-2'):
@@ -325,7 +325,7 @@ def index():
             with ui.card().classes('w-full'):
                 ui.label('Relief (soft over-tension)').classes('text-lg font-semibold')
                 with ui.row().classes('items-center gap-2'):
-                    relief_badge = ui.badge('ON', color='green')
+                    relief_badge = ui.badge('OFF', color='red')
                     ui.button('Enable', on_click=lambda: relief_requests.put(True), color='green')
                     ui.button('Disable', on_click=lambda: relief_requests.put(False), color='red')
                 relief_fb = ui.label('')
@@ -403,7 +403,7 @@ def index():
                 jog_fb = ui.label('')
 
         # ================= RIGHT column: readouts =================
-        with ui.column().classes('w-2/3 gap-4'):
+        with ui.column().classes('flex-1 gap-4'):
             with ui.card().classes('w-full'):
                 with ui.row().classes('items-center gap-4'):
                     fk_badge = ui.badge('FK: waiting', color='grey')

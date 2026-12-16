@@ -61,7 +61,7 @@ class CDPRController:
         self.z_locked = None              # None = 3D FK; float = z-lock (2D FK at this height)
         self.relief_torque_high = float(relief_torque_high)       # |0x6077| above = over-tight -> wind out
         self.relief_step = float(relief_step)                     # m/tick wind-out during relief
-        self.relief_enabled = True                              # runtime toggle (service/GUI)
+        self.relief_enabled = False                             # runtime toggle (service/GUI); default OFF (couples with position loop and oscillates)
 
         self.target_pos = np.clip(self.start_pos, self.ws_min, self.ws_max)
         self.target_vel = np.zeros(3, dtype=float)
