@@ -374,9 +374,14 @@ def index():
                         ui.button('STOPPED', on_click=lambda: state_requests.put(0), color='red')
                         ui.button('TENSIONED', on_click=lambda: state_requests.put(1), color='amber')
                         ui.button('ACTIVE', on_click=lambda: state_requests.put(2), color='green')
-                        ui.button('Retighten', on_click=lambda: retighten_requests.put(True), color='purple')
-                    ret_fb = ui.label('')
                     state_fb = ui.label('')
+
+                with ui.card().classes('w-full'):
+                    ui.label('Retighten').classes('text-lg font-semibold')
+                    with ui.row(wrap=False).classes('items-center gap-2'):
+                        retighten_btn = ui.button('Retighten', on_click=lambda: retighten_requests.put(True), color='purple')
+                        ui.label('re-tautens the cables (only in TENSIONED)').classes('text-xs text-grey-7')
+                    ret_fb = ui.label('')
 
                 with ui.card().classes('w-full'):
                     ui.label('Relief (soft over-tension)').classes('text-lg font-semibold')
@@ -514,6 +519,7 @@ def index():
         colors = {0: 'red', 1: 'amber', 2: 'green'}
         state_badge.text = names.get(state.controller_state, '?')
         state_badge.color = colors.get(state.controller_state, 'grey')
+        retighten_btn.set_enabled(state.controller_state == 1)
         for i in range(NUM):
             fs_lbl[i].text = f'c{i + 1} {state.free_span[i]:.3f}'
             tq_lbl[i].text = f'c{i + 1} {state.torque[i] / 10.0:.1f}%'
