@@ -28,7 +28,7 @@ cdpr_node:
     cmd_timeout: 0.2
     cable_axial_stiffness: 98100.0
     payload_mass: 0.75             # test mass 1.0 kg (container + liquid); real payload 0.5-5 kg under evaluation
-    tcp_attachment_length: 0.075   # [m] spring link between cable end and TCP, 7.5 cm once pretension has stretched it.
+    tcp_attachment_length: 0.15    # [m] spring link between cable end and TCP, 15 cm under ~1 kg load (test value)
                                  # Added to the measured free-span (feedback) and subtracted from the command, so the
                                  # controller tracks the TCP rather than the cable end.
     fk_gain: 0.5

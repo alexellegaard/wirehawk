@@ -171,6 +171,22 @@ class TestController(unittest.TestCase):
         self.assertTrue(ok)
         self.assertIsNone(c.z_locked)
 
+    def test_retighten_lifts_toward_locked_plane(self):
+        c = make_controller()
+        c.set_state(ControllerState.TENSIONED)
+        c.set_z_lock(True, z=1.5)
+        dt = 1.0 / 50.0
+        # Simulate slack cables: measured lengths longer than the locked-plane target.
+        L_slack = c.kinematics.compute_commanded_lengths(c.target_pos) + 0.2
+        for _ in range(5):
+            c.step(dt, L_slack, measured_torque=np.zeros(4))
+        ok, _ = c.request_retighten()
+        self.assertTrue(ok)
+        L_before = c.command_lengths.copy()
+        c.step(dt, L_slack, measured_torque=np.zeros(4))
+        self.assertLess(c.command_lengths[0], L_before[0],
+                        "z-locked retighten must wind in (lift) toward the locked plane")
+
 
 if __name__ == '__main__':
     unittest.main()

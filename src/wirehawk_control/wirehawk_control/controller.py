@@ -363,26 +363,45 @@ class CDPRController:
         return self.command_lengths
 
     def _retighten_step(self, dt: float, measured_torque) -> np.ndarray:
-        """One tick of the re-tauten procedure: wind slack cables in and over-tight
-        cables out by a fixed step, hold in-band cables. Purely torque-based (no
-        FK) so it works even when the FK is unconverged. Auto-clears when all
-        cables are in band or the timeout expires."""
+        """One tick of the re-tauten procedure. Purely torque/length-based (no
+        FK), so it works even when the FK is unconverged (payload on the floor).
+
+        z NOT locked: torque-based re-tauten — wind in slack (|0x6077| < low),
+        wind out over-tight (> high), hold in-band.
+        z locked: length-based lift — wind each cable toward IK(target_pos) (the
+        locked plane), so the payload lifts off the floor to the locked height.
+        Torque safety winds OUT any over-tight cable (unreachable target).
+        Auto-clears when done or the timeout expires.
+        """
         L = self.command_lengths.copy()
-        if measured_torque is not None:
-            tau = np.abs(np.asarray(measured_torque, dtype=float))
-            step = self.retighten_step
-            L = L + np.where(tau < self.retighten_torque_low, -step,
-                             np.where(tau > self.retighten_torque_high, step, 0.0))
+        step = self.retighten_step
+        tau = np.abs(np.asarray(measured_torque, dtype=float)) if measured_torque is not None else None
+
+        if self.z_locked is not None:
+            # Length-targeted lift: wind toward the locked-plane cable lengths.
+            L_target = self.kinematics.compute_commanded_lengths(self.target_pos)
+            L = L + np.clip(L_target - L, -step, step)
+            if tau is not None:
+                over = tau > self.retighten_torque_high
+                L = np.where(over, self.command_lengths + step, L)  # over-tight -> wind out
+            done = np.all(np.abs(L - L_target) <= step)
+            reason = "lifted to locked plane"
+        else:
+            # Torque-based re-tauten (original).
+            if tau is not None:
+                L = L + np.where(tau < self.retighten_torque_low, -step,
+                                 np.where(tau > self.retighten_torque_high, step, 0.0))
+            done = tau is not None and np.all(
+                (tau >= self.retighten_torque_low) & (tau <= self.retighten_torque_high))
+            reason = "all cables in band"
+
         self.command_lengths = np.clip(L, 0.05, 60.0)
         self.command_vel = np.zeros(self.kinematics.num_cables, dtype=float)
         self.retighten_ticks += 1
-        done = measured_torque is not None and np.all(
-            (np.abs(np.asarray(measured_torque, dtype=float)) >= self.retighten_torque_low) &
-            (np.abs(np.asarray(measured_torque, dtype=float)) <= self.retighten_torque_high))
         if done or self.retighten_ticks >= self.retighten_max_ticks:
             self.retighten_active = False
-            reason = "all cables in band" if done else "timeout"
-            print(f"[wirehawk] retighten finished ({reason})", flush=True)
+            r = reason if done else "timeout"
+            print(f"[wirehawk] retighten finished ({r})", flush=True)
         return self.command_lengths
 
     def snapshot(self) -> dict:
