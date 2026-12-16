@@ -471,10 +471,10 @@ def index():
             with jog_section:
                 with ui.card().classes('w-full'):
                     ui.label('Motor jog').classes('text-lg font-semibold')
-                    ui.label('hold a button to jog').classes('text-xs text-grey-7')
                     with ui.row(wrap=False).classes('items-center gap-2'):
                         ui.label('speed (m/s)').classes('text-sm')
                         jog_speed = ui.number(value=0.05, min=0.001, max=0.2, step=0.005, format='%.3f').classes('w-24')
+                    ui.label('hold a button to jog').classes('text-xs text-grey-7')
                     jog_buttons = []
 
                     def jog_button(label, motor, sign, color):
@@ -551,10 +551,10 @@ def index():
         for i in range(3):
             pose_lbl[i].text = f'{state.pose[i]:.3f}'
         fs_plot.push([t], [[state.free_span[i]] for i in range(NUM)])
-        tq_plot.push([t], [[state.torque[i] / 10.0 for i in range(NUM)]])
-        raw_plot.push([t], [[state.raw_position[i] for i in range(NUM)]])
-        ten_plot.push([t], [[state.tensions[i] for i in range(NUM)]])
-        pose_plot.push([t], [[state.pose[i] for i in range(3)]])
+        tq_plot.push([t], [[state.torque[i] / 10.0] for i in range(NUM)])
+        raw_plot.push([t], [[state.raw_position[i]] for i in range(NUM)])
+        ten_plot.push([t], [[state.tensions[i]] for i in range(NUM)])
+        pose_plot.push([t], [[state.pose[i]] for i in range(3)])
         ret_fb.text = state.retighten_feedback or ''
         state_fb.text = state.state_feedback or ''
         jog_fb.text = state.jog_feedback or ''
