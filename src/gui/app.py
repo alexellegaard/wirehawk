@@ -106,8 +106,10 @@ def stop_all():
 
 
 def handle_key(e):
-    k = (e.key or '').lower()
+    k = e.key.name.lower()
     if k not in KEY_VEL:
+        return
+    if e.action.repeat:
         return
     if e.action.keydown:
         press(k)
@@ -388,7 +390,7 @@ def index():
         jog_fb.text = state.jog_feedback or ''
 
     ui.timer(0.5, tick)
-    ui.keyboard(on_key=handle_key, repeating=False)
+    ui.keyboard(on_key=handle_key, repeating=False, ignore=['input', 'select', 'textarea'])
 
 
 def main():
