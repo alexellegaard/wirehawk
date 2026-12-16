@@ -7,7 +7,7 @@ Commands (left column) + live readouts (right column). Commands:
   - waypoint (goal_pose -> trajectory_planner -> /cmd_vel)
   - cartesian velocity (WASD + hold buttons -> /cmd_vel)
   - z-lock (2D FK with z fixed)
-  - individual motor jog (placeholder -> future /bridge/jog_motor)
+  - individual motor jog (explicit JOG/POSITION bridge mode + /bridge/jog_motor)
 
 Run (ROS2 Jazzy + workspace sourced, GUI venv):
     source /opt/ros/jazzy/setup.bash
@@ -27,7 +27,7 @@ from rclpy.node import Node
 from geometry_msgs.msg import PoseStamped, Twist
 from std_msgs.msg import Float64MultiArray, UInt8
 from wirehawk_msgs.msg import MotorState
-from wirehawk_msgs.srv import SetControllerState, Retighten, JogMotor, SetZLock, SetRelief
+from wirehawk_msgs.srv import SetControllerState, Retighten, JogMotor, SetBridgeMode, SetZLock, SetRelief
 
 from nicegui import ui
 
@@ -66,6 +66,8 @@ class S:
     jog_feedback: str = ''
     zlock_feedback: str = ''
     relief_feedback: str = ''
+    bridge_mode: int = 0                    # 0 = POSITION, 1 = JOG
+    bridge_mode_feedback: str = ''
 
 
 state = S()
@@ -76,6 +78,7 @@ retighten_requests = queue.Queue()     # UI -> ROS: trigger retighten
 jog_requests = queue.Queue()           # UI -> ROS: (motor, direction, distance_m)
 zlock_requests = queue.Queue()         # UI -> ROS: (enable, z, use_current)
 relief_requests = queue.Queue()        # UI -> ROS: enable (bool)
+bridge_mode_requests = queue.Queue()   # UI -> ROS: mode (0=POSITION, 1=JOG)
 goal_requests = queue.Queue()          # UI -> ROS: (x, y, z) waypoint, or None = cancel
 
 
@@ -139,6 +142,7 @@ class Monitor(Node):
         self.jog_client = self.create_client(JogMotor, '/bridge/jog_motor')
         self.zlock_client = self.create_client(SetZLock, '/cdpr_node/set_z_lock')
         self.relief_client = self.create_client(SetRelief, '/cdpr_node/set_relief')
+        self.bridge_mode_client = self.create_client(SetBridgeMode, '/bridge/set_mode')
         # command publishers
         self.goal_pub = self.create_publisher(PoseStamped, '/goal_pose', 10)
         self.vel_pub = self.create_publisher(Twist, '/cmd_vel', 10)
@@ -148,6 +152,7 @@ class Monitor(Node):
         self.create_timer(0.1, self.process_jog_requests)
         self.create_timer(0.1, self.process_zlock_requests)
         self.create_timer(0.1, self.process_relief_requests)
+        self.create_timer(0.1, self.process_bridge_mode_requests)
         self.create_timer(0.1, self.process_goal_requests)
         self.create_timer(0.05, self.publish_velocity)
 
@@ -255,6 +260,24 @@ class Monitor(Node):
             state.relief_feedback = fut.result().message
         except Exception as e:
             state.relief_feedback = f'relief call failed: {e}'
+
+    def process_bridge_mode_requests(self):
+        while not bridge_mode_requests.empty():
+            mode = bridge_mode_requests.get_nowait()
+            if not self.bridge_mode_client.wait_for_service(timeout_sec=0.5):
+                state.bridge_mode_feedback = 'bridge set_mode service not available'
+                continue
+            req = SetBridgeMode.Request()
+            req.mode = mode
+            fut = self.bridge_mode_client.call_async(req)
+            fut.add_done_callback(lambda f, m=mode: self._on_bridge_mode_done(m, f))
+
+    def _on_bridge_mode_done(self, mode, fut):
+        try:
+            state.bridge_mode_feedback = fut.result().message
+            state.bridge_mode = mode
+        except Exception as e:
+            state.bridge_mode_feedback = f'bridge set_mode call failed: {e}'
 
     def process_goal_requests(self):
         while not goal_requests.empty():
@@ -388,7 +411,12 @@ def index():
                 zlock_fb = ui.label('')
 
             with ui.card().classes('w-full'):
-                ui.label('Motor jog (system inactive)').classes('text-lg font-semibold')
+                ui.label('Motor jog').classes('text-lg font-semibold')
+                with ui.row().classes('items-center gap-2'):
+                    bridge_mode_badge = ui.badge('POSITION', color='grey')
+                    ui.button('JOG mode', on_click=lambda: bridge_mode_requests.put(1), color='amber')
+                    ui.button('POSITION mode', on_click=lambda: bridge_mode_requests.put(0), color='grey')
+                ui.label('jog only works in JOG mode').classes('text-xs text-grey-7')
                 with ui.row().classes('items-center gap-2'):
                     ui.label('distance (m)').classes('text-sm')
                     jog_dist = ui.number(value=0.1, min=0.001, max=5.0, step=0.01, format='%.3f').classes('w-24')
@@ -401,6 +429,7 @@ def index():
                                   on_click=lambda m=m: jog_requests.put((m, 1, float(jog_dist.value))),
                                   color='teal')
                 jog_fb = ui.label('')
+                mode_fb = ui.label('')
 
         # ================= RIGHT column: readouts =================
         with ui.column().classes('flex-1 min-w-0 gap-4'):
@@ -471,6 +500,9 @@ def index():
         elif 'enabled' in state.relief_feedback.lower():
             relief_badge.text = 'ON'
             relief_badge.color = 'green'
+        bridge_mode_badge.text = 'JOG' if state.bridge_mode == 1 else 'POSITION'
+        bridge_mode_badge.color = 'amber' if state.bridge_mode == 1 else 'grey'
+        mode_fb.text = state.bridge_mode_feedback or ''
 
     ui.timer(0.5, tick)
     ui.keyboard(on_key=handle_key, repeating=False, ignore=['input', 'select', 'textarea'])

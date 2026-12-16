@@ -1,0 +1,6 @@
+# Explicitly set the bridge control mode.
+# 0 = POSITION (follow cmd/motors — the default at startup), 1 = JOG (hold motors, jog one at a time).
+uint8 mode
+---
+bool success
+string message

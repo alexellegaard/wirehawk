@@ -1,4 +1,0 @@
-# Return the bridge from JOG mode to POSITION mode (follow cmd/motors again).
----
-bool success
-string message

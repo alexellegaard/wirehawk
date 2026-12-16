@@ -17,7 +17,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/SetControllerState.srv"
   "srv/Retighten.srv"
   "srv/JogMotor.srv"
-  "srv/ResumePosition.srv"
+  "srv/SetBridgeMode.srv"
   "srv/SetZLock.srv"
   "srv/SetRelief.srv"
   DEPENDENCIES std_msgs geometry_msgs
