@@ -5,10 +5,13 @@
 #include "wirehawk_ethercat_bridge/bridge.hpp"
 #include "wirehawk_msgs/msg/motor_command.hpp"
 #include "wirehawk_msgs/msg/motor_state.hpp"
+#include "wirehawk_msgs/srv/jog_motor.hpp"
+#include "wirehawk_msgs/srv/resume_position.hpp"
 #include "std_msgs/msg/u_int32.hpp"
 
 #include <rclcpp/rclcpp.hpp>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <thread>
 #include <vector>
@@ -99,9 +102,13 @@ int main(int argc, char** argv)
         schema_pub->publish(v);
     });
 
+    // Last cmd/motors arrival (ns): the jog service refuses while the controller
+    // is actively commanding, so a jog can't fight the position loop.
+    std::atomic<int64_t> last_cmd_ns{0};
+
     auto cmd_sub = node->create_subscription<wirehawk_msgs::msg::MotorCommand>(
         "cmd/motors", 10,
-        [&data, &cfg](wirehawk_msgs::msg::MotorCommand::SharedPtr msg) {
+        [&data, &cfg, &last_cmd_ns](wirehawk_msgs::msg::MotorCommand::SharedPtr msg) {
             // Feedforward velocity: d(position)/dt at the command rate, so the
             // RT interpolator can track the command's MOTION instead of deriving
             // it from the position gap (which caused a 100 Hz sawtooth).
@@ -124,6 +131,56 @@ int main(int argc, char** argv)
             has_last = true;
             last_t = now;
             data.target_valid = true;
+            last_cmd_ns = std::chrono::steady_clock::now().time_since_epoch().count();
+        });
+
+    // ---- jog mode: drive ONE motor by a distance, hold the others ----
+    auto jog_srv = node->create_service<wirehawk_msgs::srv::JogMotor>(
+        "/bridge/jog_motor",
+        [&data, &cfg, &last_cmd_ns](
+            const std::shared_ptr<wirehawk_msgs::srv::JogMotor::Request> req,
+            std::shared_ptr<wirehawk_msgs::srv::JogMotor::Response> res) {
+            int motor = (int)req->motor - 1;  // 1-based (mast#) -> 0-based (slave idx)
+            if (motor < 0 || motor >= cfg.num_motors) {
+                res->success = false;
+                res->message = "motor out of range (1.." + std::to_string(cfg.num_motors) + ")";
+                return;
+            }
+            // Refuse while the controller is actively commanding.
+            int64_t now_ns = std::chrono::steady_clock::now().time_since_epoch().count();
+            if (last_cmd_ns.load() > 0 && (now_ns - last_cmd_ns.load()) < 1000000000LL) {
+                res->success = false;
+                res->message = "refused: controller is commanding (stop it first)";
+                return;
+            }
+            // Enter JOG mode: latch all motors at their current position, then
+            // move the requested one by direction*distance_m (free-span delta).
+            {
+                std::lock_guard<std::mutex> lk(data.mtx);
+                data.jog_active = true;
+                for (int i = 0; i < cfg.num_motors; i++)
+                    data.jog_target[i] = data.actual_position[i];   // hold
+                double cur = wirehawk_bridge::raw_to_free_span(data.actual_position[motor], motor, cfg);
+                double tgt = cur + (double)req->direction * req->distance_m;
+                data.jog_target[motor] = wirehawk_bridge::free_span_to_raw(tgt, motor, cfg);
+            }
+            // Jog speed (m/s -> counts/s): core-layer spool circumference is a
+            // good enough approximation for a small jog.
+            double circ = 3.14159265358979323846 * cfg.spool.core_d_m;
+            double counts_per_m = (double)cfg.counts_per_rev * cfg.gear_ratio[motor] / circ;
+            data.jog_speed = (double)req->speed_mps * counts_per_m;
+            res->success = true;
+            res->message = "jog queued (motor " + std::to_string(req->motor) + ")";
+        });
+
+    // ---- resume: JOG mode -> POSITION mode ----
+    auto resume_srv = node->create_service<wirehawk_msgs::srv::ResumePosition>(
+        "/bridge/resume_position",
+        [&data](const std::shared_ptr<wirehawk_msgs::srv::ResumePosition::Request>,
+                std::shared_ptr<wirehawk_msgs::srv::ResumePosition::Response> res) {
+            data.jog_active = false;
+            res->success = true;
+            res->message = "position mode resumed";
         });
 
     // state publisher at ~100 Hz
