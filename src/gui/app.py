@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import PoseStamped, Twist
-from std_msgs.msg import Float64MultiArray, UInt8
+from std_msgs.msg import Float64MultiArray, UInt8, String
 from wirehawk_msgs.msg import MotorState
 from wirehawk_msgs.srv import SetControllerState, Retighten, JogVel, SetBridgeMode, SetZLock, SetRelief
 
@@ -58,6 +58,7 @@ class S:
     n_diag: int = 0
     controller_state: int = 0
     raw_position: list = field(default_factory=lambda: [0] * NUM)
+    state_feedback: str = ''
     # command side
     cmd_mode: str = 'velocity'              # 'velocity' | 'waypoint'
     desired_vel: list = field(default_factory=lambda: [0.0, 0.0, 0.0])
@@ -136,6 +137,7 @@ class Monitor(Node):
         self.create_subscription(PoseStamped, '/cdpr/current_pose', self.on_pose, 10)
         self.create_subscription(Float64MultiArray, '/cdpr/diagnostic', self.on_diag, 10)
         self.create_subscription(UInt8, '/cdpr_node/state', self.on_state, 10)
+        self.create_subscription(String, '/cdpr_node/retighten_status', self.on_retighten_status, 10)
         # service clients
         self.state_client = self.create_client(SetControllerState, '/cdpr_node/set_state')
         self.retighten_client = self.create_client(Retighten, '/cdpr_node/retighten')
@@ -158,6 +160,9 @@ class Monitor(Node):
 
     def on_state(self, msg):
         state.controller_state = msg.data
+
+    def on_retighten_status(self, msg):
+        state.retighten_feedback = msg.data
 
     def on_motor(self, m):
         state.free_span = list(m.position)
@@ -183,11 +188,20 @@ class Monitor(Node):
         while not state_requests.empty():
             wanted = state_requests.get_nowait()
             if not self.state_client.wait_for_service(timeout_sec=0.5):
-                self.get_logger().warn('set_state service not available')
+                state.state_feedback = 'set_state service not available'
                 continue
             req = SetControllerState.Request()
             req.state = wanted
-            self.state_client.call_async(req)
+            fut = self.state_client.call_async(req)
+            fut.add_done_callback(self._on_state_done)
+
+    def _on_state_done(self, fut):
+        try:
+            res = fut.result()
+            names = {0: 'STOPPED', 1: 'TENSIONED', 2: 'ACTIVE'}
+            state.state_feedback = f'state -> {names.get(res.result_state, "?")}'
+        except Exception as e:
+            state.state_feedback = f'set_state call failed: {e}'
 
     def process_retighten_requests(self):
         while not retighten_requests.empty():
@@ -341,108 +355,119 @@ def index():
     with ui.row().classes('w-full items-start gap-4'):
         # ================= LEFT column: commands =================
         with ui.column().classes('flex-1 min-w-0 gap-4'):
+            # Bridge mode toggle (always visible, top of the column)
             with ui.card().classes('w-full'):
-                ui.label('Controller state').classes('text-lg font-semibold')
-                with ui.row(wrap=False).classes('items-center gap-2'):
-                    state_badge = ui.badge('STOPPED', color='red')
-                    ui.button('STOPPED', on_click=lambda: state_requests.put(0), color='red')
-                    ui.button('TENSIONED', on_click=lambda: state_requests.put(1), color='amber')
-                    ui.button('ACTIVE', on_click=lambda: state_requests.put(2), color='green')
-                    ui.button('Retighten', on_click=lambda: retighten_requests.put(True), color='purple')
-                ret_fb = ui.label('')
-
-            with ui.card().classes('w-full'):
-                ui.label('Relief (soft over-tension)').classes('text-lg font-semibold')
-                with ui.row().classes('items-center gap-2'):
-                    relief_badge = ui.badge('OFF', color='red')
-                    ui.button('Enable', on_click=lambda: relief_requests.put(True), color='green')
-                    ui.button('Disable', on_click=lambda: relief_requests.put(False), color='red')
-                relief_fb = ui.label('')
-
-            with ui.card().classes('w-full'):
-                ui.label('Command').classes('text-lg font-semibold')
-                with ui.row().classes('items-center gap-2'):
-                    mode_badge = ui.badge('VELOCITY', color='green')
-                    ui.button('Velocity', on_click=lambda: set_mode('velocity'))
-                    ui.button('Waypoint', on_click=lambda: set_mode('waypoint'))
-
-                def set_mode(m):
-                    state.cmd_mode = m
-                    mode_badge.text = m.upper()
-                    mode_badge.color = 'green' if m == 'velocity' else 'blue'
-                    if m == 'velocity':
-                        stop_all()
-                        goal_requests.put(None)  # cancel any running planner
-
-                def set_vel_mag(e):
-                    state.vel_mag = float(e.value)
-                    recompute_vel()
-
-                with ui.row().classes('items-center gap-2'):
-                    ui.label('speed (m/s)').classes('text-sm')
-                    ui.number(value=0.1, min=0.01, max=0.2, step=0.01,
-                              format='%.2f', on_change=set_vel_mag)
-
-                ui.label('Velocity — hold a button or use WASD '
-                         '(W=+y S=-y A=-x D=+x Q=+z E=-z)').classes('text-xs text-grey-7')
-                with ui.row(wrap=False).classes('gap-1'):
-                    vel_button('+x', 'd')
-                    vel_button('-x', 'a')
-                    vel_button('+y', 'w')
-                    vel_button('-y', 's')
-                    vel_button('+z', 'q')
-                    vel_button('-z', 'e')
-                    ui.button('STOP', on_click=stop_all, color='red')
-
-                ui.label('Waypoint (x/y/z)').classes('text-xs text-grey-7')
-                with ui.row().classes('items-center gap-1'):
-                    ui.label('x').classes('text-sm'); wp_x = ui.number(value=0.0, format='%.2f').classes('w-20')
-                    ui.label('y').classes('text-sm'); wp_y = ui.number(value=0.0, format='%.2f').classes('w-20')
-                    ui.label('z').classes('text-sm'); wp_z = ui.number(value=1.2, format='%.2f').classes('w-20')
-                    ui.button('Go', on_click=lambda: send_waypoint(), color='blue')
-
-                def send_waypoint():
-                    set_mode('waypoint')
-                    goal_requests.put((float(wp_x.value), float(wp_y.value), float(wp_z.value)))
-
-            with ui.card().classes('w-full'):
-                ui.label('Z-lock (2D FK)').classes('text-lg font-semibold')
-                with ui.row(wrap=False).classes('items-center gap-2'):
-                    zlock_badge = ui.badge('3D FK', color='grey')
-                    ui.button('Lock current', on_click=lambda: zlock_requests.put((True, None, True)), color='blue')
-                    zlock_z = ui.number(value=1.2, format='%.2f').classes('w-20')
-                    ui.button('Lock value', on_click=lambda: zlock_requests.put((True, float(zlock_z.value), False)), color='blue')
-                    ui.button('Unlock', on_click=lambda: zlock_requests.put((False, None, False)), color='red')
-                zlock_fb = ui.label('')
-
-            with ui.card().classes('w-full'):
-                ui.label('Motor jog').classes('text-lg font-semibold')
+                ui.label('Bridge mode').classes('text-lg font-semibold')
                 with ui.row(wrap=False).classes('items-center gap-2'):
                     bridge_mode_badge = ui.badge('POSITION', color='grey')
                     ui.button('JOG mode', on_click=lambda: bridge_mode_requests.put(1), color='amber')
                     ui.button('POSITION mode', on_click=lambda: bridge_mode_requests.put(0), color='grey')
-                ui.label('hold a button to jog (JOG mode only)').classes('text-xs text-grey-7')
-                with ui.row(wrap=False).classes('items-center gap-2'):
-                    ui.label('speed (m/s)').classes('text-sm')
-                    jog_speed = ui.number(value=0.05, min=0.001, max=0.2, step=0.005, format='%.3f').classes('w-24')
-                jog_buttons = []
-
-                def jog_button(label, motor, sign, color):
-                    b = ui.button(label, color=color)
-                    b.on('mousedown', lambda m=motor, s=sign: jog_vel_requests.put((m, s * float(jog_speed.value))))
-                    b.on('mouseup', lambda m=motor: jog_vel_requests.put((m, 0.0)))
-                    b.on('mouseleave', lambda m=motor: jog_vel_requests.put((m, 0.0)))
-                    b.on('touchstart', lambda m=motor, s=sign: jog_vel_requests.put((m, s * float(jog_speed.value))))
-                    b.on('touchend', lambda m=motor: jog_vel_requests.put((m, 0.0)))
-                    jog_buttons.append(b)
-                    return b
-
-                with ui.row(wrap=False).classes('gap-2'):
-                    for m in range(1, NUM + 1):
-                        jog_button(f'M{m} In', m, -1, 'orange')
-                        jog_button(f'M{m} Out', m, 1, 'teal')
-                jog_fb = ui.label('')
                 mode_fb = ui.label('')
+
+            # POSITION-mode commands (hidden in JOG mode)
+            position_section = ui.column().classes('w-full gap-4')
+            with position_section:
+                with ui.card().classes('w-full'):
+                    ui.label('Controller state').classes('text-lg font-semibold')
+                    with ui.row(wrap=False).classes('items-center gap-2'):
+                        state_badge = ui.badge('STOPPED', color='red')
+                        ui.button('STOPPED', on_click=lambda: state_requests.put(0), color='red')
+                        ui.button('TENSIONED', on_click=lambda: state_requests.put(1), color='amber')
+                        ui.button('ACTIVE', on_click=lambda: state_requests.put(2), color='green')
+                        ui.button('Retighten', on_click=lambda: retighten_requests.put(True), color='purple')
+                    ret_fb = ui.label('')
+                    state_fb = ui.label('')
+
+                with ui.card().classes('w-full'):
+                    ui.label('Relief (soft over-tension)').classes('text-lg font-semibold')
+                    with ui.row().classes('items-center gap-2'):
+                        relief_badge = ui.badge('OFF', color='red')
+                        ui.button('Enable', on_click=lambda: relief_requests.put(True), color='green')
+                        ui.button('Disable', on_click=lambda: relief_requests.put(False), color='red')
+                    relief_fb = ui.label('')
+
+                with ui.card().classes('w-full'):
+                    ui.label('Command').classes('text-lg font-semibold')
+                    with ui.row().classes('items-center gap-2'):
+                        mode_badge = ui.badge('VELOCITY', color='green')
+                        ui.button('Velocity', on_click=lambda: set_mode('velocity'))
+                        ui.button('Waypoint', on_click=lambda: set_mode('waypoint'))
+
+                    def set_mode(m):
+                        state.cmd_mode = m
+                        mode_badge.text = m.upper()
+                        mode_badge.color = 'green' if m == 'velocity' else 'blue'
+                        if m == 'velocity':
+                            stop_all()
+                            goal_requests.put(None)  # cancel any running planner
+
+                    def set_vel_mag(e):
+                        state.vel_mag = float(e.value)
+                        recompute_vel()
+
+                    with ui.row().classes('items-center gap-2'):
+                        ui.label('speed (m/s)').classes('text-sm')
+                        ui.number(value=0.1, min=0.01, max=0.2, step=0.01,
+                                  format='%.2f', on_change=set_vel_mag)
+
+                    ui.label('Velocity — hold a button or use WASD '
+                             '(W=+y S=-y A=-x D=+x Q=+z E=-z)').classes('text-xs text-grey-7')
+                    with ui.row(wrap=False).classes('gap-1'):
+                        vel_button('+x', 'd')
+                        vel_button('-x', 'a')
+                        vel_button('+y', 'w')
+                        vel_button('-y', 's')
+                        vel_button('+z', 'q')
+                        vel_button('-z', 'e')
+                        ui.button('STOP', on_click=stop_all, color='red')
+
+                    ui.label('Waypoint (x/y/z)').classes('text-xs text-grey-7')
+                    with ui.row().classes('items-center gap-1'):
+                        ui.label('x').classes('text-sm'); wp_x = ui.number(value=0.0, format='%.2f').classes('w-20')
+                        ui.label('y').classes('text-sm'); wp_y = ui.number(value=0.0, format='%.2f').classes('w-20')
+                        ui.label('z').classes('text-sm'); wp_z = ui.number(value=1.2, format='%.2f').classes('w-20')
+                        ui.button('Go', on_click=lambda: send_waypoint(), color='blue')
+
+                    def send_waypoint():
+                        set_mode('waypoint')
+                        goal_requests.put((float(wp_x.value), float(wp_y.value), float(wp_z.value)))
+
+                with ui.card().classes('w-full'):
+                    ui.label('Z-lock (2D FK)').classes('text-lg font-semibold')
+                    with ui.row(wrap=False).classes('items-center gap-2'):
+                        zlock_badge = ui.badge('3D FK', color='grey')
+                        ui.button('Lock current', on_click=lambda: zlock_requests.put((True, None, True)), color='blue')
+                        zlock_z = ui.number(value=1.2, format='%.2f').classes('w-20')
+                        ui.button('Lock value', on_click=lambda: zlock_requests.put((True, float(zlock_z.value), False)), color='blue')
+                        ui.button('Unlock', on_click=lambda: zlock_requests.put((False, None, False)), color='red')
+                    zlock_fb = ui.label('')
+
+            # JOG-mode commands (hidden in POSITION mode)
+            jog_section = ui.column().classes('w-full gap-4')
+            with jog_section:
+                with ui.card().classes('w-full'):
+                    ui.label('Motor jog').classes('text-lg font-semibold')
+                    ui.label('hold a button to jog').classes('text-xs text-grey-7')
+                    with ui.row(wrap=False).classes('items-center gap-2'):
+                        ui.label('speed (m/s)').classes('text-sm')
+                        jog_speed = ui.number(value=0.05, min=0.001, max=0.2, step=0.005, format='%.3f').classes('w-24')
+                    jog_buttons = []
+
+                    def jog_button(label, motor, sign, color):
+                        b = ui.button(label, color=color)
+                        b.on('mousedown', lambda m=motor, s=sign: jog_vel_requests.put((m, s * float(jog_speed.value))))
+                        b.on('mouseup', lambda m=motor: jog_vel_requests.put((m, 0.0)))
+                        b.on('mouseleave', lambda m=motor: jog_vel_requests.put((m, 0.0)))
+                        b.on('touchstart', lambda m=motor, s=sign: jog_vel_requests.put((m, s * float(jog_speed.value))))
+                        b.on('touchend', lambda m=motor: jog_vel_requests.put((m, 0.0)))
+                        jog_buttons.append(b)
+                        return b
+
+                    with ui.row(wrap=False).classes('gap-2'):
+                        for m in range(1, NUM + 1):
+                            jog_button(f'M{m} In', m, -1, 'orange')
+                            jog_button(f'M{m} Out', m, 1, 'teal')
+                    jog_fb = ui.label('')
 
         # ================= RIGHT column: readouts =================
         with ui.column().classes('flex-1 min-w-0 gap-4'):
@@ -498,6 +523,7 @@ def index():
             pose_lbl[i].text = f"{'xyz'[i]} {state.pose[i]:.3f}"
         fs_plot.push([t], [[state.free_span[i]] for i in range(NUM)])
         ret_fb.text = state.retighten_feedback or ''
+        state_fb.text = state.state_feedback or ''
         jog_fb.text = state.jog_feedback or ''
         zlock_fb.text = state.zlock_feedback or ''
         relief_fb.text = state.relief_feedback or ''
@@ -517,6 +543,8 @@ def index():
         bridge_mode_badge.color = 'amber' if state.bridge_mode == 1 else 'grey'
         mode_fb.text = state.bridge_mode_feedback or ''
         jog_on = state.bridge_mode == 1
+        position_section.set_visibility(not jog_on)
+        jog_section.set_visibility(jog_on)
         for b in jog_buttons:
             b.set_enabled(jog_on)
 

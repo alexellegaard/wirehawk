@@ -2,7 +2,7 @@ import numpy as np
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Twist, PoseStamped
-from std_msgs.msg import Float64MultiArray, UInt32, UInt8
+from std_msgs.msg import Float64MultiArray, UInt32, UInt8, String
 from wirehawk_msgs.msg import MotorCommand, MotorState
 from wirehawk_msgs.srv import SetControllerState, Retighten, SetZLock, SetRelief
 
@@ -127,6 +127,8 @@ class CDPRNode(Node):
         self.zlock_srv = self.create_service(SetZLock, '~/set_z_lock', self.set_z_lock_cb)
         self.relief_srv = self.create_service(SetRelief, '~/set_relief', self.set_relief_cb)
         self.state_pub = self.create_publisher(UInt8, '/cdpr_node/state', 10)
+        self.retighten_status_pub = self.create_publisher(String, '/cdpr_node/retighten_status', 10)
+        self.last_retighten_status = ''
 
         self.timer = self.create_timer(self.dt, self.timer_callback)
         self.get_logger().info(
@@ -214,6 +216,10 @@ class CDPRNode(Node):
 
     def timer_callback(self):
         self.state_pub.publish(UInt8(data=self.controller.state.value))
+        # Publish retighten status changes so the GUI can show both "started" and "finished".
+        if self.controller.retighten_status != self.last_retighten_status:
+            self.last_retighten_status = self.controller.retighten_status
+            self.retighten_status_pub.publish(String(data=self.controller.retighten_status))
         now = self.get_clock().now()
 
         # Schema mismatch: never command motion (the controller would be blind).

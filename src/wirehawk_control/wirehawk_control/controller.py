@@ -58,6 +58,7 @@ class CDPRController:
         self.retighten_max_ticks = int(retighten_max_ticks)       # timeout (ticks)
         self.retighten_active = False
         self.retighten_ticks = 0
+        self.retighten_status = ''        # last retighten status (published to the GUI)
         self.z_locked = None              # None = 3D FK; float = z-lock (2D FK at this height)
         self.relief_torque_high = float(relief_torque_high)       # |0x6077| above = over-tight -> wind out
         self.relief_step = float(relief_step)                     # m/tick wind-out during relief
@@ -139,6 +140,7 @@ class CDPRController:
             return False, "retighten requires TENSIONED (position control off)"
         self.retighten_active = True
         self.retighten_ticks = 0
+        self.retighten_status = "retighten started"
         return True, "retighten started"
 
     def set_z_lock(self, enable, z=None, use_current=False):
@@ -404,6 +406,7 @@ class CDPRController:
         if done or self.retighten_ticks >= self.retighten_max_ticks:
             self.retighten_active = False
             r = reason if done else "timeout"
+            self.retighten_status = f"retighten finished ({r})"
             print(f"[wirehawk] retighten finished ({r})", flush=True)
         return self.command_lengths
 
