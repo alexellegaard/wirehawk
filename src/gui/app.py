@@ -352,15 +352,30 @@ def vel_button(label, key):
     return b
 
 
-def stat_grid(headers):
-    """A row of stat readouts: each column is a small header label over a mono value."""
+def stat_row(headers):
+    """A row of stat readouts (packed, not full-width) plus a Plot toggle button."""
     lbls = []
-    with ui.grid(columns=len(headers)).classes('w-full gap-3'):
+    with ui.row(wrap=False).classes('items-center gap-4'):
         for h in headers:
             with ui.column().classes('items-start gap-0'):
                 ui.label(h).classes('text-xs font-semibold text-grey-7')
                 lbls.append(ui.label('—').classes('font-mono text-sm'))
-    return lbls
+        btn = ui.button('Plot', icon='expand_more').props('flat dense')
+    return lbls, btn
+
+
+def wire_plot(btn, n_lines):
+    """Create a hidden line_plot and wire the button to toggle it."""
+    plot = ui.line_plot(n=n_lines, limit=300, figsize=(7, 2.5))
+    plot.set_visibility(False)
+
+    def toggle():
+        show = not plot.visible
+        plot.set_visibility(show)
+        btn.props(f'icon={"expand_less" if show else "expand_more"}')
+
+    btn.on('click', toggle)
+    return plot
 
 
 @ui.page('/')
@@ -502,34 +517,30 @@ def index():
 
             with ui.card().classes('w-full'):
                 ui.label('FK pose (m)').classes('text-lg font-semibold')
-                pose_lbl = stat_grid(['x', 'y', 'z'])
-                with ui.expansion('Plot').classes('w-full'):
-                    pose_plot = ui.line_plot(n=3, limit=300, figsize=(7, 2.5))
+                pose_lbl, pose_btn = stat_row(['x', 'y', 'z'])
+                pose_plot = wire_plot(pose_btn, 3)
 
             with ui.card().classes('w-full'):
                 ui.label('Free-span (m)').classes('text-lg font-semibold')
-                fs_lbl = stat_grid([f'c{i + 1}' for i in range(NUM)])
-                with ui.expansion('Plot').classes('w-full'):
-                    fs_plot = ui.line_plot(n=NUM, limit=300, figsize=(7, 2.5))
+                fs_lbl, fs_btn = stat_row([f'c{i + 1}' for i in range(NUM)])
+                fs_plot = wire_plot(fs_btn, NUM)
 
             with ui.card().classes('w-full'):
                 ui.label('Torque (% rated)').classes('text-lg font-semibold')
-                tq_lbl = stat_grid([f'c{i + 1}' for i in range(NUM)])
-                with ui.expansion('Plot').classes('w-full'):
-                    tq_plot = ui.line_plot(n=NUM, limit=300, figsize=(7, 2.5))
+                tq_lbl, tq_btn = stat_row([f'c{i + 1}' for i in range(NUM)])
+                tq_plot = wire_plot(tq_btn, NUM)
 
             with ui.card().classes('w-full'):
-                ui.label('Encoder counts (raw 0x6064)').classes('text-lg font-semibold')
-                raw_lbl = stat_grid([f'c{i + 1}' for i in range(NUM)])
-                with ui.expansion('Plot').classes('w-full'):
-                    raw_plot = ui.line_plot(n=NUM, limit=300, figsize=(7, 2.5))
-                ui.button('Copy counts', icon='content_copy', on_click=copy_counts, color='blue')
+                with ui.row(wrap=False).classes('items-center justify-between'):
+                    ui.label('Encoder counts (raw 0x6064)').classes('text-lg font-semibold')
+                    ui.button('Copy counts', icon='content_copy', on_click=copy_counts, color='blue').props('flat dense')
+                raw_lbl, raw_btn = stat_row([f'c{i + 1}' for i in range(NUM)])
+                raw_plot = wire_plot(raw_btn, NUM)
 
             with ui.card().classes('w-full'):
                 ui.label('Cable tension (N)').classes('text-lg font-semibold')
-                ten_lbl = stat_grid([f'c{i + 1}' for i in range(NUM)])
-                with ui.expansion('Plot').classes('w-full'):
-                    ten_plot = ui.line_plot(n=NUM, limit=300, figsize=(7, 2.5))
+                ten_lbl, ten_btn = stat_row([f'c{i + 1}' for i in range(NUM)])
+                ten_plot = wire_plot(ten_btn, NUM)
 
     t0 = time.monotonic()
 
