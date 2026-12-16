@@ -353,11 +353,11 @@ def vel_button(label, key):
 
 
 def stat_row(headers):
-    """A row of stat readouts (packed, not full-width) plus a Plot toggle button."""
+    """A row of fixed-width stat readouts (aligned across cards) plus a Plot toggle button."""
     lbls = []
-    with ui.row(wrap=False).classes('items-center gap-4'):
+    with ui.row(wrap=False).classes('items-center gap-6'):
         for h in headers:
-            with ui.column().classes('items-start gap-0'):
+            with ui.column().classes('items-start gap-0 w-24'):
                 ui.label(h).classes('text-xs font-semibold text-grey-7')
                 lbls.append(ui.label('—').classes('font-mono text-sm'))
         btn = ui.button('Plot', icon='expand_more').props('flat dense')
