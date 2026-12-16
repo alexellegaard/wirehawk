@@ -352,6 +352,17 @@ def vel_button(label, key):
     return b
 
 
+def stat_grid(headers):
+    """A row of stat readouts: each column is a small header label over a mono value."""
+    lbls = []
+    with ui.grid(columns=len(headers)).classes('w-full gap-3'):
+        for h in headers:
+            with ui.column().classes('items-start gap-0'):
+                ui.label(h).classes('text-xs font-semibold text-grey-7')
+                lbls.append(ui.label('—').classes('font-mono text-sm'))
+    return lbls
+
+
 @ui.page('/')
 def index():
     ui.label('Wirehawk').classes('text-2xl font-bold')
@@ -378,22 +389,19 @@ def index():
                         ui.button('STOPPED', on_click=lambda: state_requests.put(0), color='red')
                         ui.button('TENSIONED', on_click=lambda: state_requests.put(1), color='amber')
                         ui.button('ACTIVE', on_click=lambda: state_requests.put(2), color='green')
+                        retighten_btn = ui.button('Retighten', on_click=lambda: retighten_requests.put(True), color='purple')
+                    ret_fb = ui.label('')
                     state_fb = ui.label('')
 
                 with ui.card().classes('w-full'):
-                    ui.label('Retighten').classes('text-lg font-semibold')
+                    ui.label('Z-lock (2D FK)').classes('text-lg font-semibold')
                     with ui.row(wrap=False).classes('items-center gap-2'):
-                        retighten_btn = ui.button('Retighten', on_click=lambda: retighten_requests.put(True), color='purple')
-                        ui.label('re-tautens the cables (only in TENSIONED)').classes('text-xs text-grey-7')
-                    ret_fb = ui.label('')
-
-                with ui.card().classes('w-full'):
-                    ui.label('Relief (soft over-tension)').classes('text-lg font-semibold')
-                    with ui.row().classes('items-center gap-2'):
-                        relief_badge = ui.badge('OFF', color='red')
-                        ui.button('Enable', on_click=lambda: relief_requests.put(True), color='green')
-                        ui.button('Disable', on_click=lambda: relief_requests.put(False), color='red')
-                    relief_fb = ui.label('')
+                        zlock_badge = ui.badge('3D FK', color='grey')
+                        ui.button('Lock current', on_click=lambda: zlock_requests.put((True, None, True)), color='blue')
+                        zlock_z = ui.number(value=1.2, format='%.2f').classes('w-20')
+                        ui.button('Lock value', on_click=lambda: zlock_requests.put((True, float(zlock_z.value), False)), color='blue')
+                        ui.button('Unlock', on_click=lambda: zlock_requests.put((False, None, False)), color='red')
+                    zlock_fb = ui.label('')
 
                 with ui.card().classes('w-full'):
                     ui.label('Command').classes('text-lg font-semibold')
@@ -451,14 +459,12 @@ def index():
                     waypoint_section.set_visibility(state.cmd_mode == 'waypoint')
 
                 with ui.card().classes('w-full'):
-                    ui.label('Z-lock (2D FK)').classes('text-lg font-semibold')
-                    with ui.row(wrap=False).classes('items-center gap-2'):
-                        zlock_badge = ui.badge('3D FK', color='grey')
-                        ui.button('Lock current', on_click=lambda: zlock_requests.put((True, None, True)), color='blue')
-                        zlock_z = ui.number(value=1.2, format='%.2f').classes('w-20')
-                        ui.button('Lock value', on_click=lambda: zlock_requests.put((True, float(zlock_z.value), False)), color='blue')
-                        ui.button('Unlock', on_click=lambda: zlock_requests.put((False, None, False)), color='red')
-                    zlock_fb = ui.label('')
+                    ui.label('Relief (soft over-tension)').classes('text-lg font-semibold')
+                    with ui.row().classes('items-center gap-2'):
+                        relief_badge = ui.badge('OFF', color='red')
+                        ui.button('Enable', on_click=lambda: relief_requests.put(True), color='green')
+                        ui.button('Disable', on_click=lambda: relief_requests.put(False), color='red')
+                    relief_fb = ui.label('')
 
             # JOG-mode commands (hidden in POSITION mode)
             jog_section = ui.column().classes('w-full gap-4')
@@ -495,31 +501,27 @@ def index():
                     cnt = ui.label('')
 
             with ui.card().classes('w-full'):
+                ui.label('FK pose (m)').classes('text-lg font-semibold')
+                pose_lbl = stat_grid(['x', 'y', 'z'])
+
+            with ui.card().classes('w-full'):
                 ui.label('Free-span (m)').classes('text-lg font-semibold')
                 fs_plot = ui.line_plot(n=NUM, limit=300, figsize=(7, 2.5))
-                with ui.row().classes('gap-6'):
-                    fs_lbl = [ui.label('') for _ in range(NUM)]
+                fs_lbl = stat_grid([f'c{i + 1}' for i in range(NUM)])
 
             with ui.card().classes('w-full'):
                 ui.label('Torque (% rated)').classes('text-lg font-semibold')
-                with ui.row().classes('gap-6'):
-                    tq_lbl = [ui.label('') for _ in range(NUM)]
+                tq_lbl = stat_grid([f'c{i + 1}' for i in range(NUM)])
 
             with ui.card().classes('w-full'):
                 ui.label('Encoder counts (raw 0x6064)').classes('text-lg font-semibold')
-                with ui.row().classes('items-center gap-3'):
-                    raw_lbl = [ui.label('') for _ in range(NUM)]
-                    ui.button('Copy counts', icon='content_copy', on_click=copy_counts, color='blue')
+                raw_lbl = stat_grid([f'c{i + 1}' for i in range(NUM)])
+                ui.button('Copy counts', icon='content_copy', on_click=copy_counts, color='blue')
 
             with ui.card().classes('w-full'):
-                ui.label('FK pose (m)').classes('text-lg font-semibold')
-                with ui.row().classes('gap-6'):
-                    pose_lbl = [ui.label('') for _ in range(3)]
-
-            with ui.card().classes('w-full'):
-                ui.label('Cable tension / slack (m)').classes('text-lg font-semibold')
-                with ui.row().classes('gap-6'):
-                    ten_lbl = [ui.label('') for _ in range(NUM)]
+                ui.label('Cable tension (N)').classes('text-lg font-semibold')
+                ui.label('0 = slack, >0 = taut').classes('text-xs text-grey-7')
+                ten_lbl = stat_grid([f'c{i + 1}' for i in range(NUM)])
 
     t0 = time.monotonic()
 
@@ -534,12 +536,12 @@ def index():
         state_badge.color = colors.get(state.controller_state, 'grey')
         retighten_btn.set_enabled(state.controller_state == 1)
         for i in range(NUM):
-            fs_lbl[i].text = f'c{i + 1} {state.free_span[i]:.3f}'
-            tq_lbl[i].text = f'c{i + 1} {state.torque[i] / 10.0:.1f}%'
-            ten_lbl[i].text = f'c{i + 1} {state.tensions[i]:.3f}'
-            raw_lbl[i].text = f'c{i + 1} {state.raw_position[i]}'
+            fs_lbl[i].text = f'{state.free_span[i]:.3f}'
+            tq_lbl[i].text = f'{state.torque[i] / 10.0:.1f}%'
+            ten_lbl[i].text = f'{state.tensions[i]:.1f}'
+            raw_lbl[i].text = f'{state.raw_position[i]}'
         for i in range(3):
-            pose_lbl[i].text = f"{'xyz'[i]} {state.pose[i]:.3f}"
+            pose_lbl[i].text = f'{state.pose[i]:.3f}'
         fs_plot.push([t], [[state.free_span[i]] for i in range(NUM)])
         ret_fb.text = state.retighten_feedback or ''
         state_fb.text = state.state_feedback or ''
