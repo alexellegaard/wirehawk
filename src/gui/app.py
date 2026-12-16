@@ -326,13 +326,17 @@ class Monitor(Node):
         self.vel_pub.publish(msg)
 
 
+stop_event = threading.Event()
+
+
 def ros_spin():
     rclpy.init()
     node = Monitor()
     ex = rclpy.executors.MultiThreadedExecutor(num_threads=2)
     ex.add_node(node)
     try:
-        ex.spin()
+        while not stop_event.is_set():
+            ex.spin_once(timeout_sec=0.1)
     finally:
         node.destroy_node()
         rclpy.shutdown()
@@ -568,8 +572,18 @@ def index():
 
 
 def main():
-    threading.Thread(target=ros_spin, daemon=True).start()
-    ui.run(host='0.0.0.0', port=8080, title='Wirehawk', reload=False)
+    ros_thread = threading.Thread(target=ros_spin, daemon=True)
+    ros_thread.start()
+    try:
+        ui.run(host='0.0.0.0', port=8080, title='Wirehawk', reload=False)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        # Stop the ROS executor cleanly before the interpreter tears down, so
+        # rclpy's C++ runtime doesn't abort mid-shutdown (the old Ctrl+C path
+        # died with "terminate called without an active exception").
+        stop_event.set()
+        ros_thread.join(timeout=3.0)
 
 
 if __name__ == '__main__':
