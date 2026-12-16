@@ -187,6 +187,15 @@ class TestController(unittest.TestCase):
         self.assertLess(c.command_lengths[0], L_before[0],
                         "z-locked retighten must wind in (lift) toward the locked plane")
 
+    def test_relief_can_be_disabled(self):
+        c = make_controller()
+        self.assertTrue(c.relief_enabled)
+        ok, _ = c.set_relief_enabled(False)
+        self.assertTrue(ok)
+        self.assertFalse(c.relief_enabled)
+        ok, _ = c.set_relief_enabled(True)
+        self.assertTrue(c.relief_enabled)
+
 
 if __name__ == '__main__':
     unittest.main()

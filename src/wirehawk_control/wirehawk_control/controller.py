@@ -61,6 +61,7 @@ class CDPRController:
         self.z_locked = None              # None = 3D FK; float = z-lock (2D FK at this height)
         self.relief_torque_high = float(relief_torque_high)       # |0x6077| above = over-tight -> wind out
         self.relief_step = float(relief_step)                     # m/tick wind-out during relief
+        self.relief_enabled = True                              # runtime toggle (service/GUI)
 
         self.target_pos = np.clip(self.start_pos, self.ws_min, self.ws_max)
         self.target_vel = np.zeros(3, dtype=float)
@@ -159,6 +160,11 @@ class CDPRController:
         self.z_locked = float(z)
         self.target_pos[2] = float(z)   # hold the z target at the locked height
         return True, f"z-lock enabled at z={float(z):.3f} m"
+
+    def set_relief_enabled(self, enable):
+        """Runtime toggle for the soft over-tension relief. Returns (accepted, message)."""
+        self.relief_enabled = bool(enable)
+        return True, f"relief {'enabled' if self.relief_enabled else 'disabled'}"
 
     def step(self, dt: float, measured_lengths, measured_torque=None) -> np.ndarray:
         """Advance one control step; returns the commanded free-span lengths [m].
@@ -337,7 +343,7 @@ class CDPRController:
         # relaxes before the bridge's max_torque hard fault. Wind-out only =>
         # safe (it can only reduce tension). Continuous, so it catches
         # over-tension as it builds. Runs in both TENSIONED and ACTIVE.
-        if measured_torque is not None:
+        if self.relief_enabled and measured_torque is not None:
             over = np.abs(np.asarray(measured_torque, dtype=float)) > self.relief_torque_high
             if np.any(over):
                 dL = L_d - self.command_lengths

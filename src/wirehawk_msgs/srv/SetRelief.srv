@@ -1,0 +1,6 @@
+# Toggle the soft over-tension relief (wind-out when |0x6077| exceeds the relief
+# threshold). Disable to isolate its effect on the control loop.
+bool enable
+---
+bool success
+string message

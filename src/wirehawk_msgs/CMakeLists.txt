@@ -18,6 +18,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/Retighten.srv"
   "srv/JogMotor.srv"
   "srv/SetZLock.srv"
+  "srv/SetRelief.srv"
   DEPENDENCIES std_msgs geometry_msgs
 )
 
