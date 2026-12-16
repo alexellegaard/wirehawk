@@ -393,7 +393,7 @@ def index():
 
                 with ui.card().classes('w-full'):
                     ui.label('Command').classes('text-lg font-semibold')
-                    with ui.row().classes('items-center gap-2'):
+                    with ui.row(wrap=False).classes('items-center gap-2'):
                         mode_badge = ui.badge('VELOCITY', color='green')
                         ui.button('Velocity', on_click=lambda: set_mode('velocity'))
                         ui.button('Waypoint', on_click=lambda: set_mode('waypoint'))
@@ -402,40 +402,49 @@ def index():
                         state.cmd_mode = m
                         mode_badge.text = m.upper()
                         mode_badge.color = 'green' if m == 'velocity' else 'blue'
+                        velocity_section.set_visibility(m == 'velocity')
+                        waypoint_section.set_visibility(m == 'waypoint')
                         if m == 'velocity':
                             stop_all()
                             goal_requests.put(None)  # cancel any running planner
 
-                    def set_vel_mag(e):
-                        state.vel_mag = float(e.value)
-                        recompute_vel()
+                    velocity_section = ui.column().classes('w-full gap-2')
+                    with velocity_section:
+                        def set_vel_mag(e):
+                            state.vel_mag = float(e.value)
+                            recompute_vel()
 
-                    with ui.row().classes('items-center gap-2'):
-                        ui.label('speed (m/s)').classes('text-sm')
-                        ui.number(value=0.1, min=0.01, max=0.2, step=0.01,
-                                  format='%.2f', on_change=set_vel_mag)
+                        with ui.row().classes('items-center gap-2'):
+                            ui.label('speed (m/s)').classes('text-sm')
+                            ui.number(value=0.1, min=0.01, max=0.2, step=0.01,
+                                      format='%.2f', on_change=set_vel_mag)
 
-                    ui.label('Velocity — hold a button or use WASD '
-                             '(W=+y S=-y A=-x D=+x Q=+z E=-z)').classes('text-xs text-grey-7')
-                    with ui.row(wrap=False).classes('gap-1'):
-                        vel_button('+x', 'd')
-                        vel_button('-x', 'a')
-                        vel_button('+y', 'w')
-                        vel_button('-y', 's')
-                        vel_button('+z', 'q')
-                        vel_button('-z', 'e')
-                        ui.button('STOP', on_click=stop_all, color='red')
+                        ui.label('hold a button or use WASD '
+                                 '(W=+y S=-y A=-x D=+x Q=+z E=-z)').classes('text-xs text-grey-7')
+                        with ui.row(wrap=False).classes('gap-1'):
+                            vel_button('+x', 'd')
+                            vel_button('-x', 'a')
+                            vel_button('+y', 'w')
+                            vel_button('-y', 's')
+                            vel_button('+z', 'q')
+                            vel_button('-z', 'e')
+                            ui.button('STOP', on_click=stop_all, color='red')
 
-                    ui.label('Waypoint (x/y/z)').classes('text-xs text-grey-7')
-                    with ui.row().classes('items-center gap-1'):
-                        ui.label('x').classes('text-sm'); wp_x = ui.number(value=0.0, format='%.2f').classes('w-20')
-                        ui.label('y').classes('text-sm'); wp_y = ui.number(value=0.0, format='%.2f').classes('w-20')
-                        ui.label('z').classes('text-sm'); wp_z = ui.number(value=1.2, format='%.2f').classes('w-20')
-                        ui.button('Go', on_click=lambda: send_waypoint(), color='blue')
+                    waypoint_section = ui.column().classes('w-full gap-2')
+                    with waypoint_section:
+                        ui.label('Waypoint (x/y/z)').classes('text-xs text-grey-7')
+                        with ui.row().classes('items-center gap-1'):
+                            ui.label('x').classes('text-sm'); wp_x = ui.number(value=0.0, format='%.2f').classes('w-20')
+                            ui.label('y').classes('text-sm'); wp_y = ui.number(value=0.0, format='%.2f').classes('w-20')
+                            ui.label('z').classes('text-sm'); wp_z = ui.number(value=1.2, format='%.2f').classes('w-20')
+                            ui.button('Go', on_click=lambda: send_waypoint(), color='blue')
 
                     def send_waypoint():
                         set_mode('waypoint')
                         goal_requests.put((float(wp_x.value), float(wp_y.value), float(wp_z.value)))
+
+                    velocity_section.set_visibility(state.cmd_mode == 'velocity')
+                    waypoint_section.set_visibility(state.cmd_mode == 'waypoint')
 
                 with ui.card().classes('w-full'):
                     ui.label('Z-lock (2D FK)').classes('text-lg font-semibold')
