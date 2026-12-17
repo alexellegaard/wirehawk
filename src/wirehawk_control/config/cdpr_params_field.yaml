@@ -37,7 +37,9 @@ cdpr_node:
     cable_correction_clip: 2.0     # [m] anti-windup bound on the integrated cable correction
     retighten_torque_low: 60.0     # |0x6077| below = slack -> wind in (0.1% rated; 100 = taut)
     retighten_torque_high: 130.0   # |0x6077| above = over-tight -> wind out (below max_torque 150)
-    retighten_step: 0.005          # [m/tick] wind in/out per retighten tick (~0.25 m/s @ 50 Hz)
+    retighten_step: 0.001          # [m/tick] wind in/out per retighten tick (~0.05 m/s @ 50 Hz). Was 0.005 (0.25 m/s):
+                                   # with rigid (no-spring) cables the 0.25 m/s wind-in overshot torque past 130 and into
+                                   # max_torque before the 50 Hz loop could react. 21x the bridge pre-tension (12 mm/s).
     retighten_max_ticks: 500       # timeout (10 s @ 50 Hz)
     relief_torque_high: 130.0      # |0x6077| above = over-tight -> wind out (soft force limit, below max_torque 150)
     relief_step: 0.005             # [m/tick] wind-out per relief tick (~0.25 m/s @ 50 Hz)
