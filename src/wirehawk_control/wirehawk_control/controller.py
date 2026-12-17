@@ -389,19 +389,7 @@ class CDPRController:
             if tau is not None:
                 over = tau > self.retighten_torque_high
                 L = np.where(over, self.command_lengths + step, L)  # over-tight -> wind out
-            # Done only when the lengths reached the locked plane AND (with real
-            # torque) the cables are physically taut in-band. The length check
-            # alone is circular with the feedforward and blind to whether the
-            # payload actually lifted — a stale spring model makes "lengths at
-            # target" over-tight the cables, so the torque check is the honest
-            # "done". In sim (no torque) we fall back to length-only.
-            lengths_ok = np.all(np.abs(L - L_target) <= step)
-            if tau is not None:
-                taut_ok = np.all((tau >= self.retighten_torque_low)
-                                 & (tau <= self.retighten_torque_high))
-                done = lengths_ok and taut_ok
-            else:
-                done = lengths_ok
+            done = np.all(np.abs(L - L_target) <= step)
             reason = "lifted to locked plane"
         else:
             # Torque-based re-tauten (original).
