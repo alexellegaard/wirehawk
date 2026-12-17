@@ -34,6 +34,9 @@ int main(int argc, char** argv)
     node->declare_parameter("max_speed",     cfg.max_speed);
     node->declare_parameter("max_accel",     cfg.max_accel);
     node->declare_parameter("pos_feedback_gain", cfg.pos_feedback_gain);
+    node->declare_parameter("drive_pos_gain",     (int)cfg.drive_pos_gain);
+    node->declare_parameter("drive_speed_gain",   (int)cfg.drive_speed_gain);
+    node->declare_parameter("drive_speed_int_tc", (int)cfg.drive_speed_int_tc);
     node->declare_parameter("gear_ratio",    std::vector<double>{1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0});
     node->declare_parameter("mast_run",      cfg.mast_run);
     node->declare_parameter("spool_total_m", cfg.spool.total_m);
@@ -57,6 +60,9 @@ int main(int argc, char** argv)
     cfg.max_speed      = node->get_parameter("max_speed").as_double();
     cfg.max_accel      = node->get_parameter("max_accel").as_double();
     cfg.pos_feedback_gain = node->get_parameter("pos_feedback_gain").as_double();
+    cfg.drive_pos_gain     = (uint16_t)node->get_parameter("drive_pos_gain").as_int();
+    cfg.drive_speed_gain   = (uint16_t)node->get_parameter("drive_speed_gain").as_int();
+    cfg.drive_speed_int_tc = (uint16_t)node->get_parameter("drive_speed_int_tc").as_int();
     {
         auto g = node->get_parameter("gear_ratio").as_double_array();
         for (size_t i = 0; i < cfg.gear_ratio.size(); i++)

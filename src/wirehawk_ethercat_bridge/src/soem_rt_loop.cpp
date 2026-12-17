@@ -63,6 +63,18 @@ static int a6_setup(ecx_contextt* context, uint16_t slave)
     else
         printf("RT: slave %d FAILED CSP mode\n", slave);
 
+    // Drive servo-loop gains (StepperOnline A6 vendor object 0x2001 "Gain Parameter").
+    // Written RAM-only every startup from the yaml — NEVER EEPROM-saved, so a power
+    // cycle WITHOUT the bridge reverts to factory defaults. Lowering drive_pos_gain
+    // softens the drive for the compliance test; defaults below are factory values.
+    uint16_t pos_gain = g_cfg.drive_pos_gain;
+    uint16_t spd_gain = g_cfg.drive_speed_gain;
+    uint16_t spd_int  = g_cfg.drive_speed_int_tc;
+    ecx_SDOwrite(context, slave, 0x2001, 1, FALSE, sizeof(pos_gain), &pos_gain, EC_TIMEOUTSAFE);
+    ecx_SDOwrite(context, slave, 0x2001, 2, FALSE, sizeof(spd_gain), &spd_gain, EC_TIMEOUTSAFE);
+    ecx_SDOwrite(context, slave, 0x2001, 3, FALSE, sizeof(spd_int),  &spd_int,  EC_TIMEOUTSAFE);
+    printf("RT: slave %d gains 0x2001 pos=%u speed=%u int_tc=%u\n", slave, pos_gain, spd_gain, spd_int);
+
     ecx_SDOwrite(context, slave, 0x1C32, 1,  FALSE, sizeof(sync_mode), &sync_mode, EC_TIMEOUTSAFE);
     ecx_SDOwrite(context, slave, 0x1C32, 2,  FALSE, sizeof(cycle_ns),  &cycle_ns,  EC_TIMEOUTSAFE);
     ecx_SDOwrite(context, slave, 0x1C32, 10, FALSE, sizeof(cycle_ns),  &cycle_ns,  EC_TIMEOUTSAFE);

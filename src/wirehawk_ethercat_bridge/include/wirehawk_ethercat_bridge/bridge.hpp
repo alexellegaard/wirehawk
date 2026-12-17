@@ -87,6 +87,9 @@ struct Config {
     double  max_speed      = 131072.0;   // counts/s   (trapezoid speed limit)
     double  max_accel      = 1310720.0;  // counts/s^2 (trapezoid accel limit)
     double  pos_feedback_gain = 20.0;    // 1/s: position drift correction on top of velocity feedforward
+    uint16_t drive_pos_gain = 400;       // 0x2001:1 1st position-loop gain (factory 400). Lower = softer drive (compliance test). RAM-only per startup.
+    uint16_t drive_speed_gain = 250;     // 0x2001:2 1st speed-loop gain (factory 250)
+    uint16_t drive_speed_int_tc = 3184;  // 0x2001:3 1st speed-loop integral time constant (factory 3184)
     std::array<double, MAX_MOTORS> gear_ratio{}; // per-motor calibration scale (slave order)
     double  mast_run       = 3.0;        // winch-drum -> top-pulley cable [m]
     SpoolSpec spool;                     // drum geometry (counts <-> length)

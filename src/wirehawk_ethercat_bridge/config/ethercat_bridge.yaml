@@ -20,6 +20,11 @@ ethercat_bridge:
     pos_feedback_gain: 20.0      # 1/s: position drift correction on top of the interpolator's velocity
                                  # feedforward. Feedforward = d(cmd)/dt at the 100 Hz command rate; this
                                  # small term closes residual position drift without the sawtooth.
+    drive_pos_gain: 400          # 0x2001:1 1st position-loop gain (factory 400). Lower = softer drive — the
+                                 # compliance-test knob. RAM-only, re-written each startup, NEVER EEPROM-saved:
+                                 # a drive power-cycle WITHOUT the bridge reverts to 400.
+    drive_speed_gain: 250        # 0x2001:2 1st speed-loop gain (factory 250)
+    drive_speed_int_tc: 3184     # 0x2001:3 1st speed-loop integral time constant (factory 3184)
     gear_ratio: [1.058, 1.075, 1.058, 1.079]  # per-motor calibration scale (slave order 0=mast1..3=mast4).
                                  # Base 1.058 = global fit with rope 1.9 mm. mast2/mast4 respooled 2026-12-09 and
                                  # re-fit from laser (respool changed their effective drum diameter): mast2 1.075
