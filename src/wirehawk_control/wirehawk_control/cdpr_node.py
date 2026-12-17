@@ -103,6 +103,7 @@ class CDPRNode(Node):
         self.feedback_invalid = False     # True while readback has negative free span (bridge zero/mast_run mismatch)
         self.last_state_time = None
         self.measured_torque = None        # |0x6077| from the latest MotorState (0.1% rated)
+        self.prev_state = None             # previous controller state, to detect entry into STOPPED
 
         # --- backend interface (relative names so they can be remapped) ---
         self.cmd_pub = self.create_publisher(MotorCommand, 'cmd/motors', 10)
@@ -243,10 +244,23 @@ class CDPRNode(Node):
 
         lengths = self.controller.step(self.dt, self.measured_lengths, self.measured_torque)
 
-        # STOPPED: publish nothing — the bridge holds the last target and the
-        # motors stay put. (step() still ran so the FK keeps updating for the GUI.)
+        # STOPPED: FREEZE the motors at their CURRENT position. The bridge's
+        # interpolator keeps ramping toward the last target after we stop
+        # publishing, so "publish nothing" lets it keep winding in (the safety
+        # bug). Publish ONE hold-current command on the transition into STOPPED
+        # so the bridge holds where the motors ARE, then publish nothing.
         if self.controller.state == ControllerState.STOPPED:
+            if self.prev_state != ControllerState.STOPPED and self.measured_lengths is not None:
+                hold = MotorCommand()
+                hold.header.stamp = now.to_msg()
+                hold.ctrl_word = 0
+                hold.position = [float(l) - self.tcp_attachment_length for l in self.measured_lengths]
+                self.cmd_pub.publish(hold)
+                self.get_logger().info("STOPPED: published hold-current (motors frozen at current position)")
+            self.prev_state = self.controller.state
             return
+
+        self.prev_state = self.controller.state
 
         cmd = MotorCommand()
         cmd.header.stamp = now.to_msg()
