@@ -18,6 +18,7 @@ Then open http://localhost:8080 — or http://<laptop-ip>:8080 from a phone.
 """
 import json
 import queue
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -130,10 +131,14 @@ def handle_key(e):
 class Monitor(Node):
     """Subscribes to bridge/controller topics and exposes command services/pubs."""
 
-    def __init__(self):
+    def __init__(self, backend='real'):
         super().__init__('wirehawk_gui')
+        # The bridges remap state/motors to /real/state/motors (EtherCAT) or
+        # /sim/state/motors (Gazebo echo) — mirror cdpr.launch.py's backend arg,
+        # since a standalone GUI run can't inherit the launch-file remap.
+        motor_topic = '/sim/state/motors' if backend == 'sim' else '/real/state/motors'
         # read-only subscriptions
-        self.create_subscription(MotorState, 'state/motors', self.on_motor, 10)
+        self.create_subscription(MotorState, motor_topic, self.on_motor, 10)
         self.create_subscription(PoseStamped, '/cdpr/current_pose', self.on_pose, 10)
         self.create_subscription(Float64MultiArray, '/cdpr/diagnostic', self.on_diag, 10)
         self.create_subscription(UInt8, '/cdpr_node/state', self.on_state, 10)
@@ -331,7 +336,13 @@ stop_event = threading.Event()
 
 def ros_spin():
     rclpy.init()
-    node = Monitor()
+    # Field GUI reads the real EtherCAT bridge by default; run with `backend:=sim`
+    # to read the sim echo instead (same arg as cdpr.launch.py).
+    backend = 'real'
+    for a in sys.argv[1:]:
+        if a.startswith('backend:='):
+            backend = a.split(':=', 1)[1]
+    node = Monitor(backend)
     ex = rclpy.executors.MultiThreadedExecutor(num_threads=2)
     ex.add_node(node)
     try:
