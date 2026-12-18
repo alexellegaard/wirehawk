@@ -51,6 +51,11 @@ int main(int argc, char** argv)
     node->declare_parameter("max_torque", cfg.max_torque);
     node->declare_parameter("pre_tension_torque", cfg.pre_tension_torque);
     node->declare_parameter("pre_tension_step", cfg.pre_tension_step);
+    node->declare_parameter("impedance_stiffness", cfg.impedance_stiffness);
+    node->declare_parameter("impedance_damping",  cfg.impedance_damping);
+    node->declare_parameter("friction_coulomb",   cfg.friction_coulomb);
+    node->declare_parameter("friction_viscous",   cfg.friction_viscous);
+    node->declare_parameter("max_deflection",     cfg.max_deflection);
 
     cfg.interface      = node->get_parameter("interface").as_string();
     cfg.cycle_ns       = node->get_parameter("cycle_ns").as_int();
@@ -89,6 +94,11 @@ int main(int argc, char** argv)
     cfg.max_torque = node->get_parameter("max_torque").as_int();
     cfg.pre_tension_torque = node->get_parameter("pre_tension_torque").as_int();
     cfg.pre_tension_step = node->get_parameter("pre_tension_step").as_int();
+    cfg.impedance_stiffness = node->get_parameter("impedance_stiffness").as_double();
+    cfg.impedance_damping   = node->get_parameter("impedance_damping").as_double();
+    cfg.friction_coulomb    = node->get_parameter("friction_coulomb").as_double();
+    cfg.friction_viscous    = node->get_parameter("friction_viscous").as_double();
+    cfg.max_deflection      = node->get_parameter("max_deflection").as_int();
 
     BridgeData data;
 
@@ -123,12 +133,15 @@ int main(int argc, char** argv)
             std::lock_guard<std::mutex> lk(data.mtx);
             int n = std::min<int>(msg->position.size(), cfg.num_motors);
             for (int i = 0; i < n; i++) {
-                // free span [m] -> raw 0x607A target (spool model + zero + mast_run)
+                // free span [m] -> raw target (spool model + zero + mast_run)
                 int32_t p = wirehawk_bridge::free_span_to_raw((double)msg->position[i], i, cfg);
                 if (has_last && dt > 1e-6)
                     data.target_velocity[i] = (double)(p - last_pos[i]) / dt;
                 last_pos[i] = p;
                 data.target_position[i] = p;
+                // per-cable gravity feed-forward (0.1% rated), added in the impedance law.
+                // Empty/absent array = gravity compensation off (the GUI toggle sends zeros).
+                data.gravity_torque[i] = (i < (int)msg->gravity_torque.size()) ? (double)msg->gravity_torque[i] : 0.0;
             }
             has_last = true;
             last_t = now;

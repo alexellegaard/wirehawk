@@ -62,3 +62,11 @@ ethercat_bridge:
                                  # TUNE: the taut (mass-suspended) torque — 35 left cables barely taut.
     pre_tension_step: 100        # counts/cycle wound in during pre-tension = wind-in VELOCITY of
                                  # pre_tension_step/dt (~25k counts/s ~ 0.012 m/s), ramped up accel-limited. 0 = skip pre-tension.
+
+    # ---- CST impedance law (torque mode) ----
+    # tau_cmd = gravity_torque + k*(target-actual) + c*(target_vel-actual_vel) + friction
+    impedance_stiffness: 0.0    # k [0.1%-rated per count]: spring stiffness. TUNE on bench (start 0, raise slowly).
+    impedance_damping: 0.0      # c [0.1%-rated per count/s]: damping (stabilizes the spring). TUNE on bench.
+    friction_coulomb: 0.0       # [0.1%-rated]: Coulomb friction feed-forward (sign of velocity). Measure: constant-speed torque in CSP.
+    friction_viscous: 0.0       # [0.1%-rated per count/s]: viscous friction feed-forward.
+    max_deflection: 0           # [counts]: deflection watchdog |target-actual| (spring over-stretch). 0 = disabled. ~1M counts ~ 0.48 m.

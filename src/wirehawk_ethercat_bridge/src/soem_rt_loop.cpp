@@ -26,11 +26,9 @@ namespace wirehawk_bridge {
 
 // ---- A6-EC predefined PDO layout (0x1701 / 0x1B01) ----
 struct A6_RxPDO {
-    uint16_t control_word;     // 0x6040
-    int32_t  target_position;  // 0x607A
-    uint16_t touch_probe;      // 0x60B8
-    uint32_t physical_outputs; // 0x60FE
-} __attribute__((packed));     // 12 bytes
+    uint16_t control_word;   // 0x6040
+    int16_t  target_torque;  // 0x6071 (CST target torque, 0.1% rated)
+} __attribute__((packed));   // 4 bytes (0x1701 remapped)
 
 struct A6_TxPDO {
     uint16_t error_code;       // 0x603F
@@ -44,7 +42,7 @@ struct A6_TxPDO {
     uint32_t digital_inputs;   // 0x60FD
 } __attribute__((packed));     // 28 bytes
 
-static_assert(sizeof(A6_RxPDO) == 12, "RxPDO must be 12 bytes");
+static_assert(sizeof(A6_RxPDO) == 4, "RxPDO must be 4 bytes");
 static_assert(sizeof(A6_TxPDO) == 28, "TxPDO must be 28 bytes");
 
 // File-scope config/context, shared by the PO2SO hook and the loop.
@@ -54,26 +52,24 @@ static ecx_contextt  g_ctx;
 // ---- Pre-OP -> Safe-OP hook (per slave): CSP mode + SM-sync + arm DC SYNC0 ----
 static int a6_setup(ecx_contextt* context, uint16_t slave)
 {
-    int8_t   mode      = 8;   // 8 = CSP
+    int8_t   mode      = 10;  // 10 = CST (cyclic torque mode)
     uint16_t sync_mode = 2;   // 2 = DC Sync0
     uint32_t cycle_ns  = (uint32_t)g_cfg.cycle_ns;
 
     if (ecx_SDOwrite(context, slave, 0x6060, 0, FALSE, sizeof(mode), &mode, EC_TIMEOUTSAFE) > 0)
-        printf("RT: slave %d CSP mode (0x6060=8) OK\n", slave);
+        printf("RT: slave %d CST mode (0x6060=10) OK\n", slave);
     else
-        printf("RT: slave %d FAILED CSP mode\n", slave);
+        printf("RT: slave %d FAILED CST mode\n", slave);
 
-    // Drive servo-loop gains (StepperOnline A6 vendor object 0x2001 "Gain Parameter").
-    // Written RAM-only every startup from the yaml — NEVER EEPROM-saved, so a power
-    // cycle WITHOUT the bridge reverts to factory defaults. Lowering drive_pos_gain
-    // softens the drive for the compliance test; defaults below are factory values.
-    uint16_t pos_gain = g_cfg.drive_pos_gain;
-    uint16_t spd_gain = g_cfg.drive_speed_gain;
-    uint16_t spd_int  = g_cfg.drive_speed_int_tc;
-    ecx_SDOwrite(context, slave, 0x2001, 1, FALSE, sizeof(pos_gain), &pos_gain, EC_TIMEOUTSAFE);
-    ecx_SDOwrite(context, slave, 0x2001, 2, FALSE, sizeof(spd_gain), &spd_gain, EC_TIMEOUTSAFE);
-    ecx_SDOwrite(context, slave, 0x2001, 3, FALSE, sizeof(spd_int),  &spd_int,  EC_TIMEOUTSAFE);
-    printf("RT: slave %d gains 0x2001 pos=%u speed=%u int_tc=%u\n", slave, pos_gain, spd_gain, spd_int);
+    // Drive-side torque clamp: 0x60E0 (positive) / 0x60E1 (negative) = max_torque.
+    // In CST the drive applies the commanded torque, so this is a HARDWARE backstop
+    // on top of the bridge's own clamp — even a wrong command can't exceed it.
+    if (g_cfg.max_torque > 0) {
+        int16_t tqlim = g_cfg.max_torque;
+        ecx_SDOwrite(context, slave, 0x60E0, 0, FALSE, sizeof(tqlim), &tqlim, EC_TIMEOUTSAFE);
+        ecx_SDOwrite(context, slave, 0x60E1, 0, FALSE, sizeof(tqlim), &tqlim, EC_TIMEOUTSAFE);
+        printf("RT: slave %d torque limit 0x60E0/0x60E1 = %d\n", slave, (int)tqlim);
+    }
 
     ecx_SDOwrite(context, slave, 0x1C32, 1,  FALSE, sizeof(sync_mode), &sync_mode, EC_TIMEOUTSAFE);
     ecx_SDOwrite(context, slave, 0x1C32, 2,  FALSE, sizeof(cycle_ns),  &cycle_ns,  EC_TIMEOUTSAFE);
@@ -101,46 +97,6 @@ static void ec_sync(int64_t reftime, int64_t cycletime, int64_t* offsettime)
         delta -= cycletime;
     integral += -delta;
     *offsettime = (int64_t)((-delta * pgain) + (integral * igain));
-}
-
-// ---- Trapezoidal interpolator: one motor's motion state ----
-struct MotionState {
-    int32_t cmd = 0;    // interpolated command (what we write to the drive)
-    double  vel = 0.0;  // current velocity (counts/s)
-};
-
-// Advance the interpolated command one cycle toward `target` at the command's
-// own velocity (feedforward), bounded by max_speed and max_accel. A small
-// position term (kp*err) corrects drift. The previous form derived velocity from
-// the position gap (v = err/dt), which decays to zero as the gap closes — on a
-// staircase (100 Hz) target that produced a sawtooth "speed up / slow down".
-static void step_trapezoid(MotionState& m, int32_t target, double target_vel,
-                           double max_speed, double max_accel, double kp, double dt)
-{
-    double err = (double)target - (double)m.cmd;
-
-    // Feedforward velocity + drift correction, with a soft-landing cap on the
-    // catch-up term: never chase the target faster than sqrt(2*a*|err|), the
-    // fastest speed that can still brake to a stop within the remaining gap.
-    // Without this cap, kp*err races the interpolator (at kp=20) into a
-    // ~60 rev overshoot limit cycle because it can only brake at max_accel.
-    double catchup = kp * err;
-    double catchup_max = std::sqrt(2.0 * max_accel * std::fabs(err));
-    if (catchup >  catchup_max) catchup =  catchup_max;
-    if (catchup < -catchup_max) catchup = -catchup_max;
-
-    double v = target_vel + catchup;
-    if (v >  max_speed) v =  max_speed;
-    if (v < -max_speed) v = -max_speed;
-
-    // clamp the velocity change to the acceleration limit
-    double dv = v - m.vel;
-    double amax = max_accel * dt;
-    if (dv >  amax) dv =  amax;
-    if (dv < -amax) dv = -amax;
-    m.vel += dv;
-
-    m.cmd += (int32_t)llround(m.vel * dt);
 }
 
 int soem_rt_loop(const Config& cfg, BridgeData* data)
@@ -190,6 +146,26 @@ int soem_rt_loop(const Config& cfg, BridgeData* data)
     ecx_configdc(&g_ctx);
     osal_usleep(500000);
 
+    // ---- RxPDO remap: 0x1701 -> [0x6040 control word + 0x6071 target torque] ----
+    // VERIFY ON BENCH: if SOEM reads the PDO mapping from the ESI rather than the
+    // slave, this SDO write won't change the IO map and the Obytes check below will
+    // print a WARNING (O != 4). Fallback: use the ESI's 0x1702 mapping (carries
+    // 0x6071) and adjust the struct to its actual layout.
+    g_ctx.slavelist[0].state = EC_STATE_PRE_OP;
+    ecx_writestate(&g_ctx, 0);
+    ecx_statecheck(&g_ctx, 0, EC_STATE_PRE_OP, EC_TIMEOUTSTATE);
+    for (int i = 1; i <= N; i++) {
+        uint8_t  zero  = 0;
+        uint32_t map1  = 0x60400010;   // control word, 16-bit
+        uint32_t map2  = 0x60710010;   // target torque, 16-bit
+        uint8_t  count = 2;
+        ecx_SDOwrite(&g_ctx, i, 0x1701, 0, FALSE, sizeof(zero),  &zero,  EC_TIMEOUTSAFE);
+        ecx_SDOwrite(&g_ctx, i, 0x1701, 1, FALSE, sizeof(map1),  &map1,  EC_TIMEOUTSAFE);
+        ecx_SDOwrite(&g_ctx, i, 0x1701, 2, FALSE, sizeof(map2),  &map2,  EC_TIMEOUTSAFE);
+        ecx_SDOwrite(&g_ctx, i, 0x1701, 0, FALSE, sizeof(count), &count, EC_TIMEOUTSAFE);
+    }
+    printf("RT: RxPDO 0x1701 remapped to [0x6040 + 0x6071] (4 bytes)\n");
+
     for (int i = 1; i <= N; i++)
         g_ctx.slavelist[i].PO2SOconfig = a6_setup;
     {
@@ -227,7 +203,7 @@ int soem_rt_loop(const Config& cfg, BridgeData* data)
     ecx_send_processdata(&g_ctx);
     ecx_receive_processdata(&g_ctx, EC_TIMEOUTRET);
     for (int i = 0; i < N; i++) {
-        rx[i]->target_position = tx[i]->position_actual;
+        rx[i]->target_torque = 0;
         rx[i]->control_word = 0x0000;
     }
     for (int k = 0; k < 50; k++) {
@@ -242,22 +218,16 @@ int soem_rt_loop(const Config& cfg, BridgeData* data)
     ecx_statecheck(&g_ctx, 0, EC_STATE_OPERATIONAL, EC_TIMEOUTSTATE);
     printf("RT: OPERATIONAL reached\n");
 
-    // ---- motion state init (hold current position) ----
-    MotionState motion[MAX_MOTORS];
+    // ---- velocity-filter + watchdog state init ----
     bool fault_reset[MAX_MOTORS] = {false};
-    // Following-error watchdog latch: once any drive strays from its target by
-    // more than max_following_error, all motors are disabled and stay latched
-    // until the bridge is restarted (the field oscillation moved drives 4-9 m
-    // off-target; this stops that the instant it begins).
+    // Watchdog latch: any trip (deflection / speed) disables all motors until restart.
     bool watchdog_tripped = false;
-    // Pre-tension phase: wind each cable in until it comes taut (its |torque|
-    // rises over the slack level), so the controller's FK reads a taut system
-    // instead of slack lengths that triangulate below the floor.
-    bool pre_tensioning = (g_cfg.pre_tension_torque > 0 && g_cfg.pre_tension_step > 0);
-    bool taut[MAX_MOTORS] = {false};
+    // Velocity filter state: last raw position + filtered velocity (counts/s).
+    int32_t last_pos[MAX_MOTORS];
+    double  filt_vel[MAX_MOTORS];
     for (int i = 0; i < N; i++) {
-        motion[i].cmd = tx[i]->position_actual;
-        motion[i].vel = 0.0;
+        last_pos[i] = tx[i]->position_actual;
+        filt_vel[i] = 0.0;
     }
 
     // ---- the RT loop (1 kHz, absolute deadline) ----
@@ -297,11 +267,10 @@ int soem_rt_loop(const Config& cfg, BridgeData* data)
         if (wkc > 0)
             ec_sync(g_ctx.DCtime, g_cfg.cycle_ns, &toff);
 
-        // read the commanded target + feedforward velocity (latest value, brief lock).
-        // In JOG mode, integrate the commanded jog velocity into the jog target and
-        // use it as the feedforward, so the drive tracks a smooth continuous move.
+        // read the commanded target + feedforward velocity + gravity (latest value, brief lock).
         int32_t target[MAX_MOTORS];
         double  target_vel[MAX_MOTORS];
+        double  gravity[MAX_MOTORS];
         bool    jog = data->jog_active.load();
         {
             std::lock_guard<std::mutex> lk(data->mtx);
@@ -312,9 +281,11 @@ int soem_rt_loop(const Config& cfg, BridgeData* data)
                         data->jog_target[i] += (int32_t)std::lround(v * dt);
                     target[i]     = data->jog_target[i];
                     target_vel[i] = v;
+                    gravity[i]    = 0.0;   // no gravity comp during individual-motor jog
                 } else {
                     target[i]     = data->target_position[i];
                     target_vel[i] = data->target_velocity[i];
+                    gravity[i]    = data->gravity_torque[i];
                 }
             }
         }
@@ -345,86 +316,52 @@ int soem_rt_loop(const Config& cfg, BridgeData* data)
                 all_enabled = false;
             } else if (state == 0x0023) {            // switched on -> enable
                 rx[i]->control_word = 0x000F;
-                motion[i].cmd = tx[i]->position_actual;
-                motion[i].vel = 0.0;
-                rx[i]->target_position = motion[i].cmd;
+                last_pos[i] = tx[i]->position_actual;
+                filt_vel[i] = 0.0;
+                rx[i]->target_torque = 0;   // enable with zero torque (no jump)
                 all_enabled = false;
             } else if (state == 0x0027) {            // operation enabled
-                if (pre_tensioning && !taut[i]) {
-                    // Pre-tension: wind in SMOOTHLY (a velocity feedforward the
-                    // trapezoid ramps up to pre_tension_step/dt, bounded by
-                    // max_accel) until the absolute |torque| reaches
-                    // pre_tension_torque. Stepping the target directly bounces the
-                    // drive on the slack cable, and that transient torque trips the
-                    // threshold instantly — a velocity command has no such spike.
-                    double wind_vel = g_cfg.direction[i] * ((double)g_cfg.pre_tension_step / dt);
-                    step_trapezoid(motion[i], motion[i].cmd, wind_vel,
-                                   g_cfg.max_speed, g_cfg.max_accel,
-                                   g_cfg.pos_feedback_gain, dt);
-                    int tq = (int)tx[i]->torque_actual;   tq = tq < 0 ? -tq : tq;
-                    if (tq >= g_cfg.pre_tension_torque) {
-                        taut[i] = true;
-                    }
-                } else {
-                    int32_t tgt = motion[i].cmd;
-                    if (jog || data->target_valid.load()) {
-                        tgt = target[i];   // raw counts — the ROS node already converted free span -> raw
-                    }
-                    // Max-step guard: never command a target more than max_step
-                    // counts from the current physical position. A wrong
-                    // calibration/direction can produce a target ~2x the cable
-                    // length away (a runaway wind-in that broke a spool in the
-                    // field); clamp any single command to a safe travel. Skipped
-                    // in JOG mode — the jog velocity is a deliberate command.
-                    if (!jog && g_cfg.max_step > 0) {
-                        int64_t cur = (int64_t)tx[i]->position_actual;
-                        int64_t t64 = (int64_t)tgt;
-                        if (t64 > cur + g_cfg.max_step) t64 = cur + g_cfg.max_step;
-                        if (t64 < cur - g_cfg.max_step) t64 = cur - g_cfg.max_step;
-                        tgt = (int32_t)t64;
-                    }
-                    step_trapezoid(motion[i], tgt, target_vel[i],
-                                   g_cfg.max_speed, g_cfg.max_accel,
-                                   g_cfg.pos_feedback_gain, dt);
-                }
-                // Following-error watchdog: if the drive has strayed far from
-                // the target, it is NOT following (DCSYNC/EtherCAT glitch, or a
-                // runaway interpolator). Disable all motors and latch.
-                {
-                    int64_t fe = (int64_t)tx[i]->position_actual - (int64_t)motion[i].cmd;
-                    if (g_cfg.max_following_error > 0 &&
-                        (fe > g_cfg.max_following_error || fe < -g_cfg.max_following_error)) {
+                // velocity estimate: filtered encoder derivative
+                double dp = (double)(tx[i]->position_actual - last_pos[i]);
+                double inst_vel = dp / dt;
+                filt_vel[i] += 0.1 * (inst_vel - filt_vel[i]);  // low-pass, alpha=0.1
+                last_pos[i] = tx[i]->position_actual;
+
+                double tau = 0.0;
+                if (jog || data->target_valid.load()) {
+                    // --- CST impedance law (counts space) ---
+                    // tau = gravity + k*(target-actual) + c*(target_vel-actual_vel) + friction
+                    tau = gravity[i]
+                        + g_cfg.impedance_stiffness * (double)(target[i] - tx[i]->position_actual)
+                        + g_cfg.impedance_damping  * (target_vel[i] - filt_vel[i])
+                        + g_cfg.friction_coulomb * ((filt_vel[i] > 0.0) ? 1.0 : (filt_vel[i] < 0.0 ? -1.0 : 0.0))
+                        + g_cfg.friction_viscous * filt_vel[i];
+
+                    // Deflection watchdog: |target - actual| > max_deflection means the
+                    // spring is over-stretched (over-load). Replaces the torque watchdog
+                    // (which is meaningless in CST: 0x6077 ~= the command).
+                    int64_t defl = (int64_t)target[i] - (int64_t)tx[i]->position_actual;
+                    if (g_cfg.max_deflection > 0 &&
+                        (defl > g_cfg.max_deflection || defl < -g_cfg.max_deflection)) {
                         watchdog_tripped = true;
-                        printf("RT: WATCHDOG motor %d following error %lld > %lld counts — DISABLING ALL MOTORS\n",
-                               i, (long long)fe, (long long)g_cfg.max_following_error);
+                        printf("RT: WATCHDOG motor %d deflection %lld > %lld counts — DISABLING ALL MOTORS\n",
+                               i, (long long)defl, (long long)g_cfg.max_deflection);
                     }
                 }
-                // Torque watchdog: a drive pulling more than max_torque while
-                // still tracking position is over-tensioned (winding against a
-                // taut cable / the floor). The position watchdog above does NOT
-                // catch this — position follows the target, torque is what
-                // spikes. Disable all motors and latch.
-                {
-                    int16_t tq = tx[i]->torque_actual;
-                    if (g_cfg.max_torque > 0 &&
-                        (tq > g_cfg.max_torque || tq < -g_cfg.max_torque)) {
-                        watchdog_tripped = true;
-                        printf("RT: WATCHDOG motor %d torque %d > %d — DISABLING ALL MOTORS\n",
-                               i, (int)tq, (int)g_cfg.max_torque);
-                    }
+                // Speed watchdog (always): a free motor (slack cable + torque) must not spin up.
+                if (g_cfg.max_speed > 0 &&
+                    (filt_vel[i] > g_cfg.max_speed || filt_vel[i] < -g_cfg.max_speed)) {
+                    watchdog_tripped = true;
+                    printf("RT: WATCHDOG motor %d velocity %.0f > %.0f counts/s — DISABLING ALL MOTORS\n",
+                           i, filt_vel[i], g_cfg.max_speed);
                 }
-                rx[i]->target_position = motion[i].cmd;
+                // torque command clamp (the drive also clamps at 0x60E0/0x60E1)
+                if (tau >  g_cfg.max_torque) tau =  g_cfg.max_torque;
+                if (tau < -g_cfg.max_torque) tau = -g_cfg.max_torque;
+                rx[i]->target_torque = (int16_t)llround(tau);
                 rx[i]->control_word = 0x000F;
             } else {
                 all_enabled = false;
-            }
-        }
-        if (pre_tensioning) {
-            bool all_taut = true;
-            for (int i = 0; i < N; i++) if (!taut[i]) all_taut = false;
-            if (all_taut) {
-                pre_tensioning = false;
-                printf("RT: pre-tension complete — all cables taut\n");
             }
         }
         data->enabled = all_enabled;
@@ -433,10 +370,11 @@ int soem_rt_loop(const Config& cfg, BridgeData* data)
         {
             std::lock_guard<std::mutex> lk(data->mtx);
             for (int i = 0; i < N; i++) {
-                // Publish the RAW encoder position + interpolated target. The ROS
-                // node converts raw <-> free span (spool model + zero + mast_run).
+                // Publish the RAW encoder position + the target the impedance is
+                // pulling toward. The ROS node converts raw <-> free span.
                 data->actual_position[i] = tx[i]->position_actual;
-                data->commanded_target[i] = motion[i].cmd;   // what we actually sent to 0x607A
+                data->commanded_target[i] = target[i];
+                data->actual_velocity[i] = filt_vel[i];
                 data->actual_torque[i]   = tx[i]->torque_actual;
                 data->status_word[i]     = tx[i]->status_word;
                 data->error_code[i]      = tx[i]->error_code;

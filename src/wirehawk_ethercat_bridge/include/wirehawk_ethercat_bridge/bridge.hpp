@@ -17,7 +17,7 @@ constexpr int MAX_MOTORS = 8;
 // readable even when MotorState itself is mismatched) and the controller refuses
 // to command motion on a mismatch — a stale Pi's MotorState otherwise
 // deserializes to garbage and the controller runs blind (field spool break).
-constexpr uint32_t kSchemaVersion = 4;
+constexpr uint32_t kSchemaVersion = 5;
 
 // Drum geometry — the layer model mapping encoder counts <-> cable length.
 // Ported from wirehawk_spool/spool_model.py; MUST stay in sync with spool.yaml.
@@ -100,6 +100,14 @@ struct Config {
     int16_t max_torque = 0;                       // 0.1%-rated torque units: watchdog — disable all motors on |0x6077| exceed (0 = disabled)
     int16_t pre_tension_torque = 0;               // 0.1%-rated: absolute |0x6077| that marks a cable taut (0 = skip pre-tension)
     int32_t pre_tension_step = 0;                 // raw counts/cycle wound in during pre-tension (0 = skip pre-tension)
+
+    // ---- CST impedance law (torque mode) ----
+    // tau_cmd = gravity_torque + k*(target-actual) + c*(target_vel-actual_vel) + friction
+    double  impedance_stiffness = 0.0;   // k [0.1%-rated per count]: spring stiffness (0 = no position restore)
+    double  impedance_damping = 0.0;     // c [0.1%-rated per count/s]: damping (stabilizes the spring)
+    double  friction_coulomb = 0.0;      // [0.1%-rated]: Coulomb friction feed-forward (sign of velocity)
+    double  friction_viscous = 0.0;      // [0.1%-rated per count/s]: viscous friction feed-forward
+    int64_t max_deflection = 0;          // [counts]: deflection watchdog |target-actual| (0 = disabled) — replaces max_following_error
 };
 
 // raw 0x6064 -> free-span cable length [m] (anchor/pulley -> TCP). The bridge
@@ -130,6 +138,7 @@ struct BridgeData {
     // command: ROS2 -> RT
     std::array<int32_t, MAX_MOTORS> target_position{};   // raw 0x607A target (ROS node converted free span -> raw)
     std::array<double, MAX_MOTORS> target_velocity{};    // counts/s, computed at cmd rate (feedforward)
+    std::array<double, MAX_MOTORS> gravity_torque{};     // 0.1%-rated per-cable gravity feed-forward (from cmd/motors)
     std::atomic<bool> target_valid{false};               // a command has been received at least once
 
     // jog mode: the RT loop drives jog_target[] instead of the cmd/motors target.
@@ -139,6 +148,7 @@ struct BridgeData {
 
     // feedback: RT -> ROS2
     std::array<int32_t, MAX_MOTORS> actual_position{};   // raw 0x6064 (ROS node converts to free span)
+    std::array<double, MAX_MOTORS> actual_velocity{};    // counts/s: filtered encoder derivative (computed in the RT loop)
     std::array<int32_t, MAX_MOTORS> commanded_target{};  // interpolated target actually written to 0x607A
     std::array<int16_t, MAX_MOTORS> actual_torque{};
     std::array<uint16_t, MAX_MOTORS> status_word{};
