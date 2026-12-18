@@ -48,6 +48,38 @@ class CDPRKinematics:
         c = np.maximum(c, 1e-9)
         return d / c[:, None]
 
+    def gravity_tensions(self, pos: np.ndarray, mass: float, tension_floor: float = 0.0) -> np.ndarray:
+        """Cable tensions [N] that balance the payload weight at `pos`, all positive.
+
+        Solves A @ T = -m*g (force balance: cables pull UP against the downward
+        weight) with the least-norm solution, then adds the minimum null-space
+        bias so every tension is >= tension_floor (cables are tension-only).
+
+        A = [u_1 .. u_N] (3 x N), u_i = unit vector payload->anchor. The null
+        space of A is 1-D (N cables, 3 force equations); its basis vector is the
+        last right-singular vector. The bias lifts the least-tension cable to the
+        floor without changing the net force.
+
+        Returns the least-internal-tension distribution. If the pose is outside
+        the wrench-feasible region no all-positive solution exists and the
+        min-norm (possibly negative) result is returned — caller should treat it
+        as infeasible.
+        """
+        A = self.anchor_unit_vectors(pos).T   # 3 x N
+        F = np.array([0.0, 0.0, mass * 9.81])   # upward force the cables must supply
+        T_mn, *_ = np.linalg.lstsq(A, F, rcond=None)
+        if np.all(T_mn >= tension_floor):
+            return T_mn
+        # Null-space basis + minimum bias lifting the least-tension cable to the floor.
+        _, _, Vt = np.linalg.svd(A)
+        N = Vt[-1]                       # null-space direction (N-vector)
+        with np.errstate(divide='ignore', invalid='ignore'):
+            r = (tension_floor - T_mn) / N
+        lo = np.max(r[N > 1e-9]) if np.any(N > 1e-9) else -np.inf
+        hi = np.min(r[N < -1e-9]) if np.any(N < -1e-9) else np.inf
+        lam = lo if lo <= hi else 0.0    # infeasible -> keep min-norm
+        return T_mn + lam * N
+
     def cable_tensions(self, pos: np.ndarray, lengths: np.ndarray, EA: float) -> np.ndarray:
         """Elastic cable tensions T_i = EA * max(C_i - L_i, 0) / L_i at a position.
 

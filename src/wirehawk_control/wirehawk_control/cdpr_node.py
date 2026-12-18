@@ -48,8 +48,8 @@ class CDPRNode(Node):
         self.declare_parameter('fk_gain', rclpy.Parameter.Type.DOUBLE)
         self.declare_parameter('tcp_attachment_length', 0.0)
         self.declare_parameter('slack_threshold', 0.02)
-        self.declare_parameter('cable_correction_gain', 0.3)
-        self.declare_parameter('cable_correction_clip', 2.0)
+        self.declare_parameter('rated_torque_nm', 3.18)
+        self.declare_parameter('drum_radius_m', 0.011)
         self.declare_parameter('retighten_torque_low', 60.0)
         self.declare_parameter('retighten_torque_high', 130.0)
         self.declare_parameter('retighten_step', 0.005)
@@ -73,6 +73,12 @@ class CDPRNode(Node):
         # feedback, subtract it on command.
         self.tcp_attachment_length = float(self.get_parameter('tcp_attachment_length').value)
         self.hold_until_feedback = self.get_parameter('hold_until_feedback').value
+        # Gravity feed-forward conversion: tension [N] -> motor torque [0.1% rated].
+        # tau = T * r / rated_torque * 1000. Nominal drum radius (core + rope/2) is
+        # the WORST case: it under-delivers at larger windings (safe — TCP sags,
+        # not over-tight). Refine to the spool model's live radius later if needed.
+        self.rated_torque_nm = float(self.get_parameter('rated_torque_nm').value)
+        self.drum_radius_m = float(self.get_parameter('drum_radius_m').value)
 
         self.controller = CDPRController(
             anchors=np.array(raw_anchors, dtype=float).reshape(-1, 3),
@@ -87,8 +93,6 @@ class CDPRNode(Node):
             fk_gain=float(self.get_parameter('fk_gain').value),
             max_cable_speed=float(self.get_parameter('max_cable_speed').value),
             max_cable_accel=float(self.get_parameter('max_cable_accel').value),
-            cable_correction_gain=float(self.get_parameter('cable_correction_gain').value),
-            cable_correction_clip=float(self.get_parameter('cable_correction_clip').value),
             slack_threshold=float(self.get_parameter('slack_threshold').value),
             retighten_torque_low=float(self.get_parameter('retighten_torque_low').value),
             retighten_torque_high=float(self.get_parameter('retighten_torque_high').value),
@@ -255,6 +259,8 @@ class CDPRNode(Node):
                 hold.header.stamp = now.to_msg()
                 hold.ctrl_word = 0
                 hold.position = [float(l) - self.tcp_attachment_length for l in self.measured_lengths]
+                hold.gravity_torque = [float(t) * self.drum_radius_m / self.rated_torque_nm * 1000.0
+                                       for t in self.controller.gravity_tensions]
                 self.cmd_pub.publish(hold)
                 self.get_logger().info("STOPPED: published hold-current (motors frozen at current position)")
             self.prev_state = self.controller.state
@@ -266,6 +272,8 @@ class CDPRNode(Node):
         cmd.header.stamp = now.to_msg()
         cmd.ctrl_word = 0                       # reserved; lifecycle not wired yet
         cmd.position = [float(l) - self.tcp_attachment_length for l in lengths]
+        cmd.gravity_torque = [float(t) * self.drum_radius_m / self.rated_torque_nm * 1000.0
+                              for t in self.controller.gravity_tensions]
         self.cmd_pub.publish(cmd)
 
         pose = PoseStamped()

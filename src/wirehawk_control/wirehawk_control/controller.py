@@ -31,7 +31,7 @@ class ControllerState(Enum):
 class CDPRController:
     def __init__(self, anchors, start_pos, ws_min, ws_max, max_speed, max_accel, max_decel,
                  EA, mass, fk_gain, max_cable_speed, max_cable_accel,
-                 slack_threshold=0.02, cable_correction_gain=0.3, cable_correction_clip=2.0,
+                 slack_threshold=0.02,
                  retighten_torque_low=60.0, retighten_torque_high=130.0,
                  retighten_step=0.005, retighten_max_ticks=500,
                  relief_torque_high=130.0, relief_step=0.005):
@@ -50,8 +50,6 @@ class CDPRController:
         self.max_cable_speed = float(max_cable_speed)   # m/s (free span)
         self.max_cable_accel = float(max_cable_accel)   # m/s^2
         self.slack_threshold = float(slack_threshold)           # m: FK consistency threshold (residual norm)
-        self.cable_correction_gain = float(cable_correction_gain)  # 1/s: tension-maintenance gain
-        self.cable_correction_clip = float(cable_correction_clip)  # m: anti-windup bound
         self.retighten_torque_low = float(retighten_torque_low)   # |0x6077| below = slack -> wind in
         self.retighten_torque_high = float(retighten_torque_high) # |0x6077| above = over-tight -> wind out
         self.retighten_step = float(retighten_step)               # m/tick wind in/out during retighten
@@ -71,7 +69,7 @@ class CDPRController:
         # Nominal measured length until the first feedback readback arrives.
         self.L_m = self.kinematics.compute_commanded_lengths(self.target_pos)
         self.L_integral = np.zeros(self.kinematics.num_cables, dtype=float)
-        self.L_corr = np.zeros(self.kinematics.num_cables, dtype=float)
+        self.gravity_tensions = np.zeros(self.kinematics.num_cables, dtype=float)  # [N] CST gravity feed-forward
         self.n_taut = self.kinematics.num_cables
         self.P_est_prev2 = self.P_est.copy()   # two-tick history for the FK's temporal prior
         self.taut_mask = np.ones(self.kinematics.num_cables, dtype=bool)
@@ -262,6 +260,13 @@ class CDPRController:
         # hangs from fewer cables and the FK loses observability).
         self.tensions = self.kinematics.cable_tensions(self.P_est, self.L_m, self.EA)
 
+        # Gravity feed-forward (CST): the minimum-norm tensions that hold the
+        # payload. At the TARGET pose in TENSIONED/ACTIVE (feed-forward); at the
+        # FK estimate in STOPPED (hold where the TCP is). Converted to torque by
+        # the node and published in MotorCommand.gravity_torque.
+        g_pos = self.target_pos if self.state != ControllerState.STOPPED else self.P_est
+        self.gravity_tensions = self.kinematics.gravity_tensions(g_pos, self.mass)
+
         # STOPPED: command nothing. Hold the measured lengths (no corrections).
         # The node discards this and publishes nothing, so the bridge keeps its
         # last target and the motors stay put.
@@ -315,26 +320,11 @@ class CDPRController:
             self.L_integral = u @ coeffs
             self.L_integral = np.clip(self.L_integral, -0.5, 0.5)
 
-        # 6b. Cable-correction controller (tension maintenance): pull slack
-        # cables toward their ideal length for the estimated pose. e_rt < 0 on
-        # a slack cable (its measured length exceeds the chord) and ~0 on taut
-        # cables (the FK fit them exactly), so this winds in only slack cables.
-        # Anti-windup: freeze it while the command is rate-limited. The
-        # feedforward IK(target) ALREADY winds a slack cable in to just-taut, so
-        # integrating e_rt on top of that would over-tension (double-count);
-        # gating on command_was_clamped skips the correction during the
-        # feedforward's own wind-in transient.
-        L_ideal = self.kinematics.compute_commanded_lengths(self.P_est)
-        e_rt = L_ideal - self.L_m
-        self.L_corr += np.where(self.command_was_clamped | (not self.fk_converged), 0.0,
-                                self.cable_correction_gain * e_rt * dt)
-        self.L_corr = np.clip(self.L_corr, -self.cable_correction_clip,
-                              self.cable_correction_clip)
-
-        # 7. Commanded lengths = geometric IK + integral position feedback +
-        #    cable correction (tension maintenance).
+        # 7. Commanded lengths = geometric IK + integral position feedback.
+        # (No cable-correction controller: the CST impedance in the bridge now
+        # provides the compliance this once approximated.)
         L_ff = self.kinematics.compute_commanded_lengths(self.target_pos)
-        L_d = np.clip(L_ff + self.L_integral + self.L_corr, 0.05, 60.0)
+        L_d = np.clip(L_ff + self.L_integral, 0.05, 60.0)
 
         # 7b. Soft over-tension relief (one-sided force limit): an over-tight
         # cable may only wind OUT, never in — overrides the position/tension
@@ -420,5 +410,5 @@ class CDPRController:
             'command_lengths': self.command_lengths.copy(),
             'n_taut': self.n_taut,
             'taut_mask': self.taut_mask.astype(float),
-            'cable_correction': self.L_corr.copy(),
+            'gravity_tensions': self.gravity_tensions.copy(),
         }
